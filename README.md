@@ -154,6 +154,16 @@ All configuration is via environment variables. No config files.
 | `GOOGLE_ADS_AUDIT_LOG` | `~/.mcp-google-ads/audit.log` | Path for mutation audit log |
 | `GOOGLE_ADS_BLOCKED_OPS` | | Comma-separated list of blocked operations |
 | `GOOGLE_ADS_READ_ONLY` | `false` | Disable all write tools |
+| `GOOGLE_ADS_DATAFORSEO_ENABLED` | `false` | Enable the optional DataForSEO volume source for `discover_keywords` |
+| `DATAFORSEO_LOGIN` | | DataForSEO API login (required when the source is enabled) |
+| `DATAFORSEO_PASSWORD` | | DataForSEO API password (required when the source is enabled) |
+| `GOOGLE_ADS_DATAFORSEO_BASE_URL` | `https://api.dataforseo.com` | DataForSEO API base URL (use `https://sandbox.dataforseo.com` for the sandbox) |
+| `GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS` | `30` | DataForSEO request timeout in seconds (1–120) |
+
+Enabling the DataForSEO source without both `DATAFORSEO_LOGIN` and
+`DATAFORSEO_PASSWORD`, or with an out-of-range timeout, is a configuration
+error the server refuses to start with. When the source is disabled, any
+credentials present are ignored and no request to DataForSEO is ever made.
 
 ---
 
@@ -178,7 +188,7 @@ All configuration is via environment variables. No config files.
 | `get_geo_performance` | Performance breakdown by location |
 | `list_recommendations` | Active Google Ads recommendations |
 | `list_extensions` | List campaign extensions (sitelinks, callouts, snippets) |
-| `discover_keywords` | Keyword ideas from seed keywords (Keyword Planner) |
+| `discover_keywords` | Keyword ideas from seed keywords. Default source is the Keyword Planner; pass `volume_source: "dataforseo"` to use the optional [DataForSEO](#dataforseo-volume-source-optional) source instead |
 | `get_keyword_forecasts` | Historical keyword metrics for forecasting |
 | `get_policy_issues` | Disapproved or limited ads and policy violations |
 | `get_conversion_actions` | Conversion actions configured in the account |
@@ -228,6 +238,60 @@ All write tools return a preview. Call `confirm_and_apply` with `dry_run=false` 
 | `enable_entity` | Enable paused entity |
 | `remove_entity` | Permanently remove entity (destructive) |
 | `confirm_and_apply` | Execute a previewed change (dry_run=true default) |
+
+---
+
+## DataForSEO volume source (optional)
+
+`discover_keywords` sources keyword ideas and search volumes from the Google Ads
+Keyword Planner by default. The [DataForSEO Keywords Data API][dfs-docs] can be
+used as an alternative source: set `GOOGLE_ADS_DATAFORSEO_ENABLED=true`, provide
+`DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`, and call `discover_keywords` with
+`volume_source: "dataforseo"`.
+
+This source is a **paid, third-party service billed per request**. Each call is
+charged whatever the number of ideas returned; the tool surfaces the `cost`
+DataForSEO reports in its response. There is no automatic retry. DataForSEO
+documents a limit of 12 requests per minute per account on its Live Google Ads
+endpoints.
+
+Point `GOOGLE_ADS_DATAFORSEO_BASE_URL` at
+[`https://sandbox.dataforseo.com`][dfs-sandbox] to exercise the request/response
+shape without being billed.
+
+**What is sent to DataForSEO:** only the seed keywords, and the optional
+`language_code` and `location_code`. No Google Ads account id, OAuth token or
+any other account data leaves for DataForSEO. The password is never written to a
+log, an error message, the audit file or any tool output.
+
+Output is the same envelope as the Keyword Planner (`keyword_ideas`,
+`total_count`) plus a `volume_source` tag and the call `cost`. At most 50 ideas
+are returned; `total_count` reports how many were available. Bounds mirror the
+endpoint's documentation: at most 20 seed keywords, each at most 80 characters.
+
+Example MCP configuration with the source enabled:
+
+```json
+{
+  "mcpServers": {
+    "google-ads": {
+      "command": "/path/to/mcp-google-ads/target/release/mcp-google-ads",
+      "env": {
+        "GOOGLE_ADS_DEVELOPER_TOKEN": "your-developer-token",
+        "GOOGLE_ADS_CUSTOMER_ID": "123-456-7890",
+        "GOOGLE_ADS_CREDENTIALS_PATH": "~/.mcp-google-ads/credentials.json",
+        "GOOGLE_ADS_TOKEN_PATH": "~/.mcp-google-ads/token.json",
+        "GOOGLE_ADS_DATAFORSEO_ENABLED": "true",
+        "DATAFORSEO_LOGIN": "your-dataforseo-login",
+        "DATAFORSEO_PASSWORD": "your-dataforseo-password"
+      }
+    }
+  }
+}
+```
+
+[dfs-docs]: https://docs.dataforseo.com/v3/keywords_data/google_ads/keywords_for_keywords/live/
+[dfs-sandbox]: https://docs.dataforseo.com/v3/appendix/sandbox/
 
 ---
 

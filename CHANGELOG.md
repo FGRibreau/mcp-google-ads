@@ -5,6 +5,38 @@ All notable changes to `mcp-google-ads` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-10
+
+### Added
+
+- `discover_keywords` can source keyword ideas and search volumes from the
+  DataForSEO Keywords Data API instead of the Google Ads Keyword Planner. The
+  source is optional and off by default: without configuration the server
+  behaves exactly as before, and the tool's output is unchanged unless the new
+  `volume_source` parameter asks for `dataforseo`.
+
+  Five environment variables govern it: `GOOGLE_ADS_DATAFORSEO_ENABLED` (off by
+  default), `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`, a
+  `GOOGLE_ADS_DATAFORSEO_BASE_URL` for the sandbox, and a
+  `GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS` bounded to 1–120 seconds. Enabling the
+  source without both credentials, or giving an out-of-range timeout, is a
+  configuration error the server refuses to start with rather than discovering
+  at the first call. While disabled, any credentials present are ignored and no
+  request to DataForSEO is ever made.
+
+  Only the seed keywords plus the optional `language_code` and `location_code`
+  are sent — no account id, token or other account data. The password is kept
+  out of every `Debug` render, error message, audit entry and tool output. The
+  output reuses the Keyword Planner envelope (`keyword_ideas`, `total_count`)
+  and adds a `volume_source` tag and the per-request `cost` DataForSEO reports.
+
+  Every bound is refused rather than truncated and named in the error: at most
+  20 seed keywords of 80 characters each, at most 50 ideas returned with
+  `total_count` reporting how many were available, a size-capped response body,
+  and no automatic retry — each DataForSEO call is billed. A non-2xx status, a
+  response or task `status_code` other than 20000, an unreadable body or a
+  timeout each surface as an error that cites the cause, never an empty list.
+
 ## [0.13.0] - 2026-08-24
 
 ### Added
