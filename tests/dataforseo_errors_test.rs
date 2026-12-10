@@ -122,3 +122,23 @@ async fn request_timeout_is_surfaced() {
         "the timeout must be named, got: {err}"
     );
 }
+
+#[tokio::test]
+async fn oversized_body_is_refused_not_truncated() {
+    let (mock, config) = common::spawn_mock_dataforseo(Duration::from_secs(30)).await;
+    // One mebibyte past the 32 MiB cap on the response body.
+    let oversized = "x".repeat(33 * 1024 * 1024);
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(ResponseTemplate::new(200).set_body_string(oversized))
+        .mount(&mock)
+        .await;
+
+    let err = call(&config)
+        .await
+        .expect_err("a body over the cap must be an error");
+    assert!(
+        err.contains("exceeds"),
+        "the size limit must be named, got: {err}"
+    );
+}
