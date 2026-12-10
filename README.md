@@ -260,7 +260,9 @@ Point `GOOGLE_ADS_DATAFORSEO_BASE_URL` at
 shape without being billed.
 
 **What is sent to DataForSEO:** only the seed keywords, and the optional
-`language_code` and `location_code`. No Google Ads account id, OAuth token or
+`language_code` and `location_code`, which only apply with
+`volume_source: "dataforseo"` (the Keyword Planner source refuses them rather
+than ignoring them). No Google Ads account id, OAuth token or
 any other account data leaves for DataForSEO. The password is never written to a
 log, an error message, the audit file or any tool output.
 
