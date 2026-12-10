@@ -5,6 +5,32 @@ All notable changes to `mcp-google-ads` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.1] - 2026-12-10
+
+### Fixed
+
+- `discover_keywords` no longer drops `language_code` and `location_code` when
+  the source is the Google Ads Keyword Planner. The Keyword Planner path read
+  only the seed keywords and the customer id, so a call carrying a language or
+  a location was accepted and answered with results that no language or place
+  had filtered, while looking exactly like filtered ones. Either parameter now
+  fails the call with an error that names `volume_source`, before
+  authentication and before any network access. With `volume_source` set to
+  `dataforseo`, or with neither parameter given, nothing changes.
+- DataForSEO error text is now bounded everywhere it is echoed. Only the body
+  of a non-2xx answer was capped, so a `status_message` of any size, on the
+  response or on the task, and a seed keyword over the length limit were
+  copied into the tool output in full. All three go through the same 2000
+  character cap as the HTTP body, and the start of the text is kept so the
+  cause stays readable.
+- A DataForSEO failure that may have been billed now says so. A timeout, a
+  response that cannot be read as JSON and a response over the size limit
+  reported only the technical cause, which reads like a call that cost
+  nothing, and the natural reaction to it is to retry and pay again. They now
+  state that the request may have been billed and must not be retried
+  blindly. When the response reports a `cost`, a failed response, a failed task
+  and a response without a task now cite it.
+
 ## [0.14.0] - 2026-12-10
 
 ### Added
