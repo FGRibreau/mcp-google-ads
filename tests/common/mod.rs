@@ -9,6 +9,7 @@
 use mcp_google_ads::client::GoogleAdsClient;
 use mcp_google_ads::config::Config;
 use std::path::PathBuf;
+use std::time::Duration;
 use wiremock::MockServer;
 
 /// Build a test [`Config`] pointing at non-existent credentials paths so the
@@ -32,6 +33,7 @@ pub fn test_config() -> Config {
             blocked_operations: Vec::new(),
         },
         read_only: false,
+        dataforseo: mcp_google_ads::config::DataForSeoConfig::default(),
     }
 }
 
@@ -45,4 +47,20 @@ pub async fn spawn_mock_google_ads() -> (MockServer, GoogleAdsClient) {
     let config = test_config();
     let client = GoogleAdsClient::with_base_url(&config, base_url).unwrap();
     (mock, client)
+}
+
+/// Spawn a mock server with the DataForSEO source enabled.
+/// Credentials are obvious fakes.
+/// The caller picks the request timeout.
+pub async fn spawn_mock_dataforseo(timeout: Duration) -> (MockServer, Config) {
+    let mock = MockServer::start().await;
+    let mut config = test_config();
+    config.dataforseo = mcp_google_ads::config::DataForSeoConfig {
+        enabled: true,
+        login: "test-login".to_string(),
+        password: mcp_google_ads::config::Secret::new("test-password"),
+        base_url: mock.uri(),
+        timeout,
+    };
+    (mock, config)
 }

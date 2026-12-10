@@ -13,7 +13,7 @@
 
 mod common;
 
-use mcp_google_ads::{DateRangeParams, SearchTermsToolParams};
+use mcp_google_ads::{DateRangeParams, DiscoverKeywordsToolParams, SearchTermsToolParams};
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -48,6 +48,52 @@ fn the_defined_parameters_still_deserialize() {
     // Every field is optional, so an empty object stays valid.
     serde_json::from_value::<DateRangeParams>(json!({}))
         .expect("omitting every optional field must remain valid");
+}
+
+#[test]
+fn discover_keywords_rejects_an_undefined_parameter() {
+    let err = serde_json::from_value::<DiscoverKeywordsToolParams>(json!({
+        "seed_keywords": ["phone"],
+        "days": 7
+    }))
+    .expect_err("`days` is not a field of discover_keywords and must not be swallowed");
+    assert!(err.to_string().contains("days"), "got: {err}");
+}
+
+#[test]
+fn discover_keywords_accepts_the_defined_parameters() {
+    let params = serde_json::from_value::<DiscoverKeywordsToolParams>(json!({
+        "seed_keywords": ["phone", "cellphone"],
+        "volume_source": "dataforseo",
+        "language_code": "en",
+        "location_code": 2840
+    }))
+    .expect("a fully specified, valid payload must parse");
+    assert_eq!(
+        params.volume_source,
+        Some(mcp_google_ads::VolumeSource::DataForSeo)
+    );
+    assert_eq!(params.location_code, Some(2840));
+
+    // The volume source is optional; omitting it must stay valid.
+    let minimal = serde_json::from_value::<DiscoverKeywordsToolParams>(json!({
+        "seed_keywords": ["phone"]
+    }))
+    .expect("omitting the optional source must remain valid");
+    assert_eq!(minimal.volume_source, None);
+}
+
+#[test]
+fn discover_keywords_rejects_an_unknown_volume_source() {
+    let err = serde_json::from_value::<DiscoverKeywordsToolParams>(json!({
+        "seed_keywords": ["phone"],
+        "volume_source": "bing"
+    }))
+    .expect_err("an unknown volume source must be rejected");
+    let msg = err.to_string();
+    // serde names the permitted variants.
+    assert!(msg.contains("google_ads"), "got: {msg}");
+    assert!(msg.contains("dataforseo"), "got: {msg}");
 }
 
 #[test]

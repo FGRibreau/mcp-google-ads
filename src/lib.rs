@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod client;
 pub mod config;
+pub mod dataforseo;
 pub mod error;
 pub mod gaql;
 pub mod models;
@@ -512,6 +513,20 @@ pub struct UpdateAdGroupToolParams {
     pub ad_rotation_mode: Option<models::AdRotationMode>,
 }
 
+/// Where `discover_keywords` reads ideas and volumes.
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VolumeSource {
+    /// Google Ads Keyword Planner. The default source.
+    #[default]
+    #[serde(rename = "google_ads")]
+    GoogleAds,
+    /// DataForSEO Keywords Data API. Paid, billed per request.
+    /// Requires `GOOGLE_ADS_DATAFORSEO_ENABLED=true`.
+    #[serde(rename = "dataforseo")]
+    DataForSeo,
+}
+
 /// Parameters for keyword discovery.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -520,6 +535,17 @@ pub struct DiscoverKeywordsToolParams {
     pub customer_id: Option<String>,
     /// Seed keywords to generate ideas from.
     pub seed_keywords: Vec<String>,
+    /// Volume source: `google_ads` (default) or `dataforseo`.
+    /// `dataforseo` must be enabled in the server config.
+    pub volume_source: Option<VolumeSource>,
+    /// DataForSEO language code, e.g. `en`.
+    /// Only for the `dataforseo` source.
+    /// Omitted, no language is sent.
+    pub language_code: Option<String>,
+    /// DataForSEO location code, e.g. `2840`.
+    /// Only for the `dataforseo` source.
+    /// Omitted means worldwide results.
+    pub location_code: Option<u32>,
 }
 
 /// Parameters for keyword forecasts.
@@ -2034,16 +2060,34 @@ impl GoogleAdsMcp {
 
     // ── Keyword Planner ─────────────────────────────────────────────────
 
-    #[tool(description = "Discover keyword ideas from seed keywords using the Keyword Planner.")]
+    #[tool(
+        description = "Discover keyword ideas from seed keywords. Defaults to the Google Ads Keyword Planner. Set volume_source=\"dataforseo\" to source ideas and volumes from the DataForSEO Keywords Data API instead — a paid third-party source billed per request that must be enabled via GOOGLE_ADS_DATAFORSEO_ENABLED; only the seed keywords, language_code and location_code are sent to it."
+    )]
     async fn discover_keywords(
         &self,
         Parameters(params): Parameters<DiscoverKeywordsToolParams>,
     ) -> String {
-        let cid = self.resolve_customer_id(params.customer_id.as_deref());
-        self.run_tool(|client| async move {
-            tools::keyword_planner::discover_keywords(&client, &cid, params.seed_keywords).await
-        })
-        .await
+        match params.volume_source.unwrap_or_default() {
+            VolumeSource::GoogleAds => {
+                let cid = self.resolve_customer_id(params.customer_id.as_deref());
+                self.run_tool(|client| async move {
+                    tools::keyword_planner::discover_keywords(&client, &cid, params.seed_keywords)
+                        .await
+                })
+                .await
+            }
+            VolumeSource::DataForSeo => match tools::keyword_planner::discover_keywords_dataforseo(
+                &self.config,
+                params.seed_keywords,
+                params.language_code,
+                params.location_code,
+            )
+            .await
+            {
+                Ok(output) => output,
+                Err(e) => error_response(&e).to_string(),
+            },
+        }
     }
 
     #[tool(description = "Get historical keyword performance metrics for forecasting.")]
@@ -2430,6 +2474,113 @@ mod tests {
             tools.len() >= 37,
             "Expected at least 37 tools, got {}. Some tools may be missing from the router.",
             tools.len()
+        );
+    }
+
+    /// Google credentials are absent.
+    /// The Keyword Planner path stops at authentication.
+    /// It never reaches the network.
+    /// The DataForSEO source points at `base_url`.
+    fn config_with_dataforseo(enabled: bool, base_url: String) -> Config {
+        let mut config = Config::default();
+        config.google = config::GoogleConfig {
+            credentials_path: std::path::PathBuf::from("/tmp/__nonexistent_creds__.json"),
+            token_path: std::path::PathBuf::from("/tmp/__nonexistent_token__.json"),
+        };
+        config.dataforseo = config::DataForSeoConfig {
+            enabled,
+            login: "test-login".to_string(),
+            password: config::Secret::new("test-password"),
+            base_url,
+            timeout: std::time::Duration::from_secs(30),
+        };
+        config
+    }
+
+    fn discover_params(volume_source: Option<VolumeSource>) -> DiscoverKeywordsToolParams {
+        DiscoverKeywordsToolParams {
+            customer_id: None,
+            seed_keywords: vec!["phone".to_string()],
+            volume_source,
+            language_code: None,
+            location_code: None,
+        }
+    }
+
+    async fn dataforseo_mock_answering_one_idea() -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let mock = wiremock::MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/v3/keywords_data/google_ads/keywords_for_keywords/live",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status_code": 20000,
+                "status_message": "Ok.",
+                "cost": 0.075,
+                "tasks": [{
+                    "status_code": 20000,
+                    "result": [{"keyword": "phone case", "search_volume": 1830}]
+                }]
+            })))
+            .mount(&mock)
+            .await;
+        mock
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_without_volume_source_stays_on_google_ads() {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(true, dfs.uri())).unwrap();
+
+        let output = server
+            .discover_keywords(Parameters(discover_params(None)))
+            .await;
+
+        assert!(
+            output.contains("Credentials file not found"),
+            "the default source must be the Google Ads path, got: {output}"
+        );
+        assert!(
+            dfs.received_requests().await.unwrap().is_empty(),
+            "an enabled DataForSEO source must stay untouched unless asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_dataforseo_source_uses_dataforseo_only() {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(true, dfs.uri())).unwrap();
+
+        let output = server
+            .discover_keywords(Parameters(discover_params(Some(VolumeSource::DataForSeo))))
+            .await;
+
+        let parsed: serde_json::Value = serde_json::from_str(&output)
+            .unwrap_or_else(|e| panic!("tool output must be JSON ({e}), got: {output}"));
+        assert_eq!(parsed["volume_source"], "dataforseo");
+        assert_eq!(parsed["keyword_ideas"][0]["keyword"], "phone case");
+        assert_eq!(dfs.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_dataforseo_source_while_disabled_names_the_flag() {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(false, dfs.uri())).unwrap();
+
+        let output = server
+            .discover_keywords(Parameters(discover_params(Some(VolumeSource::DataForSeo))))
+            .await;
+
+        assert!(
+            output.contains("GOOGLE_ADS_DATAFORSEO_ENABLED"),
+            "the error must say how to enable the source, got: {output}"
+        );
+        assert!(
+            dfs.received_requests().await.unwrap().is_empty(),
+            "a disabled source must send nothing"
         );
     }
 }

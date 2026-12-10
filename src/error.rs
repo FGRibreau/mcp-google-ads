@@ -14,6 +14,12 @@ pub enum McpGoogleAdsError {
     },
     #[error("Safety violation: {0}")]
     Safety(String),
+    /// A failure from the optional DataForSEO volume source.
+    /// Carries DataForSEO's own code and message.
+    /// The caller sees the real cause, not an empty list.
+    #[error("DataForSEO error: {0}")]
+    // comply-ignore: rust-error-variant-stringly — mirrors the other String variants
+    DataForSeo(String),
     /// A mutate was rejected by Google's ad policy. Carries the parsed
     /// violations so the caller can see which text tripped which policy and
     /// whether an exemption can be requested.

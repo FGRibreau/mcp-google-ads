@@ -1,6 +1,7 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
-use crate::error::Result;
+use crate::error::{McpGoogleAdsError, Result};
 
 fn expand_tilde(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
@@ -91,6 +92,60 @@ impl Default for SafetyConfig {
     }
 }
 
+/// A credential kept out of logs and errors.
+/// Its `Debug` prints a fixed placeholder.
+/// Deriving `Debug` on a holder cannot leak it.
+#[derive(Clone, Default)]
+pub struct Secret(String);
+
+impl Secret {
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Expose the raw value to the auth header builder.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
+const DATAFORSEO_DEFAULT_BASE_URL: &str = "https://api.dataforseo.com";
+const DATAFORSEO_DEFAULT_TIMEOUT_SECS: u64 = 30;
+const DATAFORSEO_MIN_TIMEOUT_SECS: u64 = 1;
+const DATAFORSEO_MAX_TIMEOUT_SECS: u64 = 120;
+
+/// Optional DataForSEO source beside the Keyword Planner.
+/// Disabled by default.
+/// Then credentials are ignored and nothing is sent.
+#[derive(Debug, Clone)]
+pub struct DataForSeoConfig {
+    pub enabled: bool,
+    pub login: String,
+    pub password: Secret,
+    pub base_url: String,
+    pub timeout: Duration,
+}
+
+impl Default for DataForSeoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            login: String::new(),
+            password: Secret::default(),
+            base_url: DATAFORSEO_DEFAULT_BASE_URL.to_string(),
+            timeout: Duration::from_secs(DATAFORSEO_DEFAULT_TIMEOUT_SECS),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub google: GoogleConfig,
@@ -98,6 +153,7 @@ pub struct Config {
     pub safety: SafetyConfig,
     /// When true, only READ tools are exposed. All write/mutate tools are hidden.
     pub read_only: bool,
+    pub dataforseo: DataForSeoConfig,
 }
 
 impl Config {
@@ -116,10 +172,17 @@ impl Config {
     /// | `GOOGLE_ADS_AUDIT_LOG` | `~/.mcp-google-ads/audit.log` |
     /// | `GOOGLE_ADS_BLOCKED_OPS` | (empty, comma-separated) |
     /// | `GOOGLE_ADS_READ_ONLY` | `false` |
+    /// | `GOOGLE_ADS_DATAFORSEO_ENABLED` | `false` |
+    /// | `DATAFORSEO_LOGIN` | (empty) |
+    /// | `DATAFORSEO_PASSWORD` | (empty) |
+    /// | `GOOGLE_ADS_DATAFORSEO_BASE_URL` | `https://api.dataforseo.com` |
+    /// | `GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS` | `30` (1–120) |
     pub fn load() -> Result<Self> {
         let login_customer_id = std::env::var("GOOGLE_ADS_LOGIN_CUSTOMER_ID")
             .ok()
             .filter(|v| !v.is_empty());
+
+        let dataforseo = load_dataforseo()?;
 
         Ok(Config {
             google: GoogleConfig {
@@ -142,8 +205,75 @@ impl Config {
                 blocked_operations: env_list("GOOGLE_ADS_BLOCKED_OPS"),
             },
             read_only: env_bool_or("GOOGLE_ADS_READ_ONLY", false),
+            dataforseo,
         })
     }
+}
+
+/// Read and validate the DataForSEO block.
+/// Enabling it without credentials is a startup error.
+/// So is an out-of-range timeout.
+fn load_dataforseo() -> Result<DataForSeoConfig> {
+    let enabled = env_bool_or("GOOGLE_ADS_DATAFORSEO_ENABLED", false);
+    let login = env_or("DATAFORSEO_LOGIN", "");
+    let password = env_or("DATAFORSEO_PASSWORD", "");
+    let base_url = env_or(
+        "GOOGLE_ADS_DATAFORSEO_BASE_URL",
+        DATAFORSEO_DEFAULT_BASE_URL,
+    );
+    let timeout = dataforseo_timeout()?;
+
+    if enabled {
+        let mut missing = Vec::new();
+        if login.is_empty() {
+            missing.push("DATAFORSEO_LOGIN");
+        }
+        if password.is_empty() {
+            missing.push("DATAFORSEO_PASSWORD");
+        }
+        if !missing.is_empty() {
+            return Err(McpGoogleAdsError::Config(format!(
+                "GOOGLE_ADS_DATAFORSEO_ENABLED is set but {} {} not set",
+                missing.join(" and "),
+                if missing.len() == 1 { "is" } else { "are" }
+            )));
+        }
+    }
+
+    Ok(DataForSeoConfig {
+        enabled,
+        login,
+        password: Secret::new(password),
+        base_url,
+        timeout,
+    })
+}
+
+/// Parse the DataForSEO request timeout.
+/// An unset or empty variable keeps the default.
+/// A value outside 1–120 seconds is refused, never clamped.
+fn dataforseo_timeout() -> Result<Duration> {
+    let raw = match std::env::var("GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS") {
+        Ok(v) => v,
+        Err(_) => return Ok(Duration::from_secs(DATAFORSEO_DEFAULT_TIMEOUT_SECS)),
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Duration::from_secs(DATAFORSEO_DEFAULT_TIMEOUT_SECS));
+    }
+    let secs: u64 = trimmed.parse().map_err(|_| {
+        McpGoogleAdsError::Config(format!(
+            "GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS must be an integer between \
+             {DATAFORSEO_MIN_TIMEOUT_SECS} and {DATAFORSEO_MAX_TIMEOUT_SECS}, got {raw:?}"
+        ))
+    })?;
+    if !(DATAFORSEO_MIN_TIMEOUT_SECS..=DATAFORSEO_MAX_TIMEOUT_SECS).contains(&secs) {
+        return Err(McpGoogleAdsError::Config(format!(
+            "GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS must be between \
+             {DATAFORSEO_MIN_TIMEOUT_SECS} and {DATAFORSEO_MAX_TIMEOUT_SECS} seconds, got {secs}"
+        )));
+    }
+    Ok(Duration::from_secs(secs))
 }
 
 #[cfg(test)]
@@ -323,5 +453,109 @@ mod tests {
         let config = Config::load().unwrap();
         assert!(config.ads.login_customer_id.is_none());
         std::env::remove_var("GOOGLE_ADS_LOGIN_CUSTOMER_ID");
+    }
+
+    /// Clear every DataForSEO variable between tests.
+    fn clear_dataforseo_env() {
+        for key in [
+            "GOOGLE_ADS_DATAFORSEO_ENABLED",
+            "DATAFORSEO_LOGIN",
+            "DATAFORSEO_PASSWORD",
+            "GOOGLE_ADS_DATAFORSEO_BASE_URL",
+            "GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS",
+        ] {
+            std::env::remove_var(key);
+        }
+    }
+
+    #[test]
+    fn test_dataforseo_disabled_by_default() {
+        let _env = env_guard();
+        clear_dataforseo_env();
+
+        let config = Config::load().unwrap();
+        assert!(!config.dataforseo.enabled);
+        assert_eq!(config.dataforseo.base_url, "https://api.dataforseo.com");
+        assert_eq!(config.dataforseo.timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn test_dataforseo_enabled_without_credentials_fails() {
+        let _env = env_guard();
+        clear_dataforseo_env();
+        std::env::set_var("GOOGLE_ADS_DATAFORSEO_ENABLED", "true");
+
+        let err = Config::load().expect_err("enabled without credentials must fail fast");
+        let msg = err.to_string();
+        assert!(msg.contains("DATAFORSEO_LOGIN"), "got: {msg}");
+        assert!(msg.contains("DATAFORSEO_PASSWORD"), "got: {msg}");
+
+        clear_dataforseo_env();
+    }
+
+    #[test]
+    fn test_dataforseo_enabled_names_the_single_missing_credential() {
+        let _env = env_guard();
+        clear_dataforseo_env();
+        std::env::set_var("GOOGLE_ADS_DATAFORSEO_ENABLED", "1");
+        std::env::set_var("DATAFORSEO_LOGIN", "some-login");
+
+        let err = Config::load().expect_err("missing password must fail fast");
+        let msg = err.to_string();
+        assert!(msg.contains("DATAFORSEO_PASSWORD"), "got: {msg}");
+        assert!(
+            !msg.contains("DATAFORSEO_LOGIN"),
+            "login is set, got: {msg}"
+        );
+
+        clear_dataforseo_env();
+    }
+
+    #[test]
+    fn test_dataforseo_enabled_with_credentials_loads() {
+        let _env = env_guard();
+        clear_dataforseo_env();
+        std::env::set_var("GOOGLE_ADS_DATAFORSEO_ENABLED", "yes");
+        std::env::set_var("DATAFORSEO_LOGIN", "some-login");
+        std::env::set_var("DATAFORSEO_PASSWORD", "some-password");
+
+        let config = Config::load().expect("enabled with credentials loads");
+        assert!(config.dataforseo.enabled);
+        assert_eq!(config.dataforseo.login, "some-login");
+        assert_eq!(config.dataforseo.password.expose(), "some-password");
+
+        clear_dataforseo_env();
+    }
+
+    #[test]
+    fn test_dataforseo_timeout_out_of_range_fails() {
+        let _env = env_guard();
+        clear_dataforseo_env();
+
+        for bad in ["0", "121", "99999", "-5", "abc"] {
+            std::env::set_var("GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS", bad);
+            let err = Config::load().expect_err(&format!(
+                "timeout {bad} is out of range and must be refused"
+            ));
+            assert!(
+                err.to_string()
+                    .contains("GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS"),
+                "the error must name the variable, got: {err}"
+            );
+        }
+
+        clear_dataforseo_env();
+    }
+
+    #[test]
+    fn test_dataforseo_timeout_within_range_loads() {
+        let _env = env_guard();
+        clear_dataforseo_env();
+        std::env::set_var("GOOGLE_ADS_DATAFORSEO_TIMEOUT_SECS", "90");
+
+        let config = Config::load().expect("in-range timeout loads");
+        assert_eq!(config.dataforseo.timeout, Duration::from_secs(90));
+
+        clear_dataforseo_env();
     }
 }
