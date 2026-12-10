@@ -145,3 +145,38 @@ async fn output_reuses_the_planner_envelope_plus_source_and_cost() {
     assert_eq!(ideas[1]["avg_monthly_searches"], serde_json::Value::Null);
     assert!(ideas[1].get("monthly_searches").is_none());
 }
+
+#[tokio::test]
+async fn ideas_are_capped_and_total_count_reports_how_many_were_available() {
+    let (mock, config) = common::spawn_mock_dataforseo(Duration::from_secs(30)).await;
+
+    let available: Vec<serde_json::Value> = (0..60)
+        .map(|i| json!({"keyword": format!("idea {i}"), "search_volume": i}))
+        .collect();
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status_code": 20000,
+            "status_message": "Ok.",
+            "cost": 0.075,
+            "tasks": [{"status_code": 20000, "result": available}]
+        })))
+        .mount(&mock)
+        .await;
+
+    let out = mcp_google_ads::tools::keyword_planner::discover_keywords_dataforseo(
+        &config,
+        vec!["phone".to_string()],
+        None,
+        None,
+    )
+    .await
+    .expect("the stubbed call should succeed");
+
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let ideas = parsed["keyword_ideas"].as_array().expect("ideas array");
+    assert_eq!(ideas.len(), 50, "the Keyword Planner cap of 50 applies");
+    assert_eq!(ideas[0]["keyword"], "idea 0");
+    assert_eq!(ideas[49]["keyword"], "idea 49");
+    assert_eq!(parsed["total_count"], json!(60));
+}
