@@ -80,12 +80,6 @@ impl DataForSeoClient {
         })
     }
 
-    /// The base URL this client targets.
-    #[must_use]
-    pub fn base_url(&self) -> &str {
-        &self.base_url
-    }
-
     /// Fetch keyword ideas for the seeds.
     /// Bounds are enforced before any request.
     /// Only keywords, language and location are sent.

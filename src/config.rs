@@ -95,7 +95,7 @@ impl Default for SafetyConfig {
 /// A credential kept out of logs and errors.
 /// Its `Debug` prints a fixed placeholder.
 /// Deriving `Debug` on a holder cannot leak it.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct Secret(String);
 
 impl Secret {
@@ -108,11 +108,6 @@ impl Secret {
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }
 
