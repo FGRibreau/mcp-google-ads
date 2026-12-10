@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod client;
 pub mod config;
+pub mod dataforseo;
 pub mod error;
 pub mod gaql;
 pub mod models;
@@ -512,6 +513,20 @@ pub struct UpdateAdGroupToolParams {
     pub ad_rotation_mode: Option<models::AdRotationMode>,
 }
 
+/// Where `discover_keywords` reads ideas and volumes.
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VolumeSource {
+    /// Google Ads Keyword Planner. The default source.
+    #[default]
+    #[serde(rename = "google_ads")]
+    GoogleAds,
+    /// DataForSEO Keywords Data API. Paid, billed per request.
+    /// Requires `GOOGLE_ADS_DATAFORSEO_ENABLED=true`.
+    #[serde(rename = "dataforseo")]
+    DataForSeo,
+}
+
 /// Parameters for keyword discovery.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -520,6 +535,17 @@ pub struct DiscoverKeywordsToolParams {
     pub customer_id: Option<String>,
     /// Seed keywords to generate ideas from.
     pub seed_keywords: Vec<String>,
+    /// Volume source: `google_ads` (default) or `dataforseo`.
+    /// `dataforseo` must be enabled in the server config.
+    pub volume_source: Option<VolumeSource>,
+    /// DataForSEO language code, e.g. `en`.
+    /// Only for the `dataforseo` source.
+    /// Omitted means all languages.
+    pub language_code: Option<String>,
+    /// DataForSEO location code, e.g. `2840`.
+    /// Only for the `dataforseo` source.
+    /// Omitted means worldwide results.
+    pub location_code: Option<u32>,
 }
 
 /// Parameters for keyword forecasts.
@@ -2034,16 +2060,34 @@ impl GoogleAdsMcp {
 
     // ── Keyword Planner ─────────────────────────────────────────────────
 
-    #[tool(description = "Discover keyword ideas from seed keywords using the Keyword Planner.")]
+    #[tool(
+        description = "Discover keyword ideas from seed keywords. Defaults to the Google Ads Keyword Planner. Set volume_source=\"dataforseo\" to source ideas and volumes from the DataForSEO Keywords Data API instead — a paid third-party source billed per request that must be enabled via GOOGLE_ADS_DATAFORSEO_ENABLED; only the seed keywords, language_code and location_code are sent to it."
+    )]
     async fn discover_keywords(
         &self,
         Parameters(params): Parameters<DiscoverKeywordsToolParams>,
     ) -> String {
-        let cid = self.resolve_customer_id(params.customer_id.as_deref());
-        self.run_tool(|client| async move {
-            tools::keyword_planner::discover_keywords(&client, &cid, params.seed_keywords).await
-        })
-        .await
+        match params.volume_source.unwrap_or_default() {
+            VolumeSource::GoogleAds => {
+                let cid = self.resolve_customer_id(params.customer_id.as_deref());
+                self.run_tool(|client| async move {
+                    tools::keyword_planner::discover_keywords(&client, &cid, params.seed_keywords)
+                        .await
+                })
+                .await
+            }
+            VolumeSource::DataForSeo => match tools::keyword_planner::discover_keywords_dataforseo(
+                &self.config,
+                params.seed_keywords,
+                params.language_code,
+                params.location_code,
+            )
+            .await
+            {
+                Ok(output) => output,
+                Err(e) => error_response(&e).to_string(),
+            },
+        }
     }
 
     #[tool(description = "Get historical keyword performance metrics for forecasting.")]
