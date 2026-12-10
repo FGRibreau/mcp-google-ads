@@ -98,6 +98,10 @@ async fn unreadable_body_is_surfaced() {
         .await
         .expect_err("an unreadable body must be an error, not an empty list");
     assert!(err.contains("parse"), "the cause must be cited, got: {err}");
+    assert!(
+        err.contains("billed") && err.contains("retry"),
+        "an unreadable body must say the call may have been billed and not to retry blindly, got: {err}"
+    );
 }
 
 #[tokio::test]
@@ -121,6 +125,10 @@ async fn request_timeout_is_surfaced() {
         err.to_lowercase().contains("timed out") || err.to_lowercase().contains("timeout"),
         "the timeout must be named, got: {err}"
     );
+    assert!(
+        err.contains("billed") && err.contains("retry"),
+        "a timeout must say the call may have been billed and not to retry blindly, got: {err}"
+    );
 }
 
 #[tokio::test]
@@ -140,5 +148,77 @@ async fn oversized_body_is_refused_not_truncated() {
     assert!(
         err.contains("exceeds"),
         "the size limit must be named, got: {err}"
+    );
+    assert!(
+        err.contains("billed") && err.contains("retry"),
+        "an unread body must say the call may have been billed and not to retry blindly, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn failed_task_cites_the_reported_cost() {
+    let (mock, config) = common::spawn_mock_dataforseo(Duration::from_secs(30)).await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status_code": 20000,
+            "status_message": "Ok.",
+            "cost": 0.0125,
+            "tasks": [{"status_code": 40501, "status_message": "Invalid Field."}]
+        })))
+        .mount(&mock)
+        .await;
+
+    let err = call(&config)
+        .await
+        .expect_err("a failed task must be an error");
+    assert!(
+        err.contains("0.0125"),
+        "the reported cost must be cited, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn failed_response_cites_the_reported_cost() {
+    let (mock, config) = common::spawn_mock_dataforseo(Duration::from_secs(30)).await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status_code": 40100,
+            "status_message": "Rate limit exceeded.",
+            "cost": 0.0125,
+            "tasks": []
+        })))
+        .mount(&mock)
+        .await;
+
+    let err = call(&config)
+        .await
+        .expect_err("a non-20000 status_code must be an error");
+    assert!(
+        err.contains("0.0125"),
+        "the reported cost must be cited, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn failure_without_a_cost_field_cites_no_cost() {
+    let (mock, config) = common::spawn_mock_dataforseo(Duration::from_secs(30)).await;
+    Mock::given(method("POST"))
+        .and(path(ENDPOINT))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status_code": 20000,
+            "status_message": "Ok.",
+            "tasks": [{"status_code": 40501, "status_message": "Invalid Field."}]
+        })))
+        .mount(&mock)
+        .await;
+
+    let err = call(&config)
+        .await
+        .expect_err("a failed task must be an error");
+    assert!(
+        !err.contains("cost"),
+        "no cost may be claimed when the response carried none, got: {err}"
     );
 }
