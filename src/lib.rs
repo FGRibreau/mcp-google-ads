@@ -540,7 +540,7 @@ pub struct DiscoverKeywordsToolParams {
     pub volume_source: Option<VolumeSource>,
     /// DataForSEO language code, e.g. `en`.
     /// Only for the `dataforseo` source.
-    /// Omitted means all languages.
+    /// Omitted, no language is sent.
     pub language_code: Option<String>,
     /// DataForSEO location code, e.g. `2840`.
     /// Only for the `dataforseo` source.
