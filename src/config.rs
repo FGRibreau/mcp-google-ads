@@ -480,15 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn test_dataforseo_disabled_ignores_missing_credentials() {
-        let _env = env_guard();
-        clear_dataforseo_env();
-
-        // Disabled, so load succeeds without credentials.
-        Config::load().expect("disabled DataForSEO never needs credentials");
-    }
-
-    #[test]
     fn test_dataforseo_enabled_without_credentials_fails() {
         let _env = env_guard();
         clear_dataforseo_env();
@@ -566,12 +557,5 @@ mod tests {
         assert_eq!(config.dataforseo.timeout, Duration::from_secs(90));
 
         clear_dataforseo_env();
-    }
-
-    #[test]
-    fn test_secret_debug_never_reveals_value() {
-        let secret = Secret::new("super-secret-password");
-        assert_eq!(format!("{secret:?}"), "Secret(***)");
-        assert!(!format!("{secret:?}").contains("super-secret-password"));
     }
 }

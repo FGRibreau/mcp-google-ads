@@ -92,6 +92,11 @@ async fn enabled_source_sends_basic_auth_and_only_the_allowed_fields() {
     );
 
     let body: serde_json::Value = requests[0].body_json().unwrap();
+    assert_eq!(
+        body.as_array().map(Vec::len),
+        Some(1),
+        "exactly one task per live call"
+    );
     let task = body[0].as_object().expect("one task object");
     for key in task.keys() {
         assert!(

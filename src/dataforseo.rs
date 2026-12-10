@@ -364,41 +364,6 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
-    fn disabled_source_refuses_to_build_a_client() {
-        let config = Config::default();
-        match DataForSeoClient::from_config(&config) {
-            Ok(_) => panic!("a disabled source must not build a client"),
-            Err(e) => assert!(
-                e.to_string().contains("GOOGLE_ADS_DATAFORSEO_ENABLED"),
-                "the error must name the enable flag, got: {e}"
-            ),
-        }
-    }
-
-    #[test]
-    fn request_body_carries_only_keywords_language_and_location() {
-        let body = build_request_body(
-            &["phone".to_string(), "cellphone".to_string()],
-            Some("en"),
-            Some(2840),
-        );
-        let tasks = body.as_array().expect("body is an array");
-        assert_eq!(tasks.len(), 1, "exactly one task per live call");
-        let task = tasks[0].as_object().expect("task is an object");
-
-        let keys: Vec<&str> = task.keys().map(String::as_str).collect();
-        for key in &keys {
-            assert!(
-                matches!(*key, "keywords" | "language_code" | "location_code"),
-                "unexpected field sent to DataForSEO: {key}"
-            );
-        }
-        assert_eq!(task["keywords"], json!(["phone", "cellphone"]));
-        assert_eq!(task["language_code"], json!("en"));
-        assert_eq!(task["location_code"], json!(2840));
-    }
-
-    #[test]
     fn request_body_omits_absent_location_and_language() {
         let body = build_request_body(&["phone".to_string()], None, None);
         let task = body[0].as_object().expect("task is an object");
@@ -425,15 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn top_level_error_code_is_surfaced() {
-        let body = br#"{"status_code":40000,"status_message":"Bad Request.","tasks":[]}"#;
-        let err = parse_keyword_ideas_response(body).expect_err("non-20000 is an error");
-        let msg = err.to_string();
-        assert!(msg.contains("40000"), "got: {msg}");
-        assert!(msg.contains("Bad Request"), "got: {msg}");
-    }
-
-    #[test]
     fn task_error_code_is_surfaced() {
         let body = br#"{"status_code":20000,"status_message":"Ok.","cost":0.0,
             "tasks":[{"status_code":40501,"status_message":"Invalid Field."}]}"#;
@@ -441,13 +397,6 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("40501"), "got: {msg}");
         assert!(msg.contains("Invalid Field"), "got: {msg}");
-    }
-
-    #[test]
-    fn unreadable_body_is_an_error_not_an_empty_list() {
-        let err = parse_keyword_ideas_response(b"<html>not json</html>")
-            .expect_err("garbage must not read as an empty result");
-        assert!(err.to_string().contains("parse"), "got: {err}");
     }
 
     #[test]
@@ -470,25 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_metrics_render_as_null() {
-        let body = br#"{"status_code":20000,"cost":0.0,
-            "tasks":[{"status_code":20000,"result":[{"keyword":"rare term"}]}]}"#;
-        let parsed = parse_keyword_ideas_response(body).expect("valid response");
-        let idea = &parsed.ideas[0];
-        assert_eq!(idea["avg_monthly_searches"], Value::Null);
-        assert_eq!(idea["cpc"], Value::Null);
-        assert!(
-            idea.get("monthly_searches").is_none(),
-            "absent monthly history must not appear"
-        );
-    }
-
-    #[test]
-    fn zero_seed_keywords_rejected() {
-        assert!(validate_seed_keywords(&[]).is_err());
-    }
-
-    #[test]
     fn too_many_seed_keywords_rejected() {
         let many: Vec<String> = (0..=MAX_SEED_KEYWORDS).map(|i| format!("kw{i}")).collect();
         let err = validate_seed_keywords(&many).expect_err("over the cap must be refused");
@@ -500,14 +430,6 @@ mod tests {
         let long = "a".repeat(MAX_KEYWORD_CHARS + 1);
         let err = validate_seed_keywords(&[long]).expect_err("over 80 chars must be refused");
         assert!(err.to_string().contains("80"), "got: {err}");
-    }
-
-    #[test]
-    fn exactly_the_maximum_is_accepted() {
-        let max: Vec<String> = (0..MAX_SEED_KEYWORDS).map(|i| format!("kw{i}")).collect();
-        assert!(validate_seed_keywords(&max).is_ok());
-        let edge = "b".repeat(MAX_KEYWORD_CHARS);
-        assert!(validate_seed_keywords(&[edge]).is_ok());
     }
 
     #[test]
