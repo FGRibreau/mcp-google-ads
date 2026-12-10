@@ -27,8 +27,13 @@ const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 /// Docs: https://docs.dataforseo.com/v3/appendix/errors
 const DATAFORSEO_SUCCESS_CODE: i64 = 20000;
 
-/// Cap how much of an error body is echoed.
+/// Cap how much untrusted text one error echoes.
+/// HTTP bodies, status messages and keywords all use it.
 const MAX_ERROR_BODY_CHARS: usize = 2000;
+
+/// Appended when a call may have been billed.
+/// A blind retry would pay twice.
+const MAY_BE_BILLED: &str = "the request may have been billed, so do not retry it blindly";
 
 const ENDPOINT_PATH: &str = "/v3/keywords_data/google_ads/keywords_for_keywords/live";
 
@@ -152,26 +157,33 @@ fn build_request_body(
 /// A valid empty list stays empty.
 fn parse_keyword_ideas_response(bytes: &[u8]) -> Result<KeywordIdeas> {
     let parsed: ApiResponse = serde_json::from_slice(bytes).map_err(|e| {
-        McpGoogleAdsError::DataForSeo(format!("could not parse DataForSEO response as JSON: {e}"))
+        McpGoogleAdsError::DataForSeo(format!(
+            "could not parse DataForSEO response as JSON: {e}; {MAY_BE_BILLED}"
+        ))
     })?;
 
     if parsed.status_code != DATAFORSEO_SUCCESS_CODE {
         return Err(McpGoogleAdsError::DataForSeo(format!(
-            "DataForSEO returned status_code {} ({})",
+            "DataForSEO returned status_code {} ({}){}",
             parsed.status_code,
-            parsed.status_message.trim()
+            truncate_for_error(parsed.status_message.trim().as_bytes()),
+            cost_note(parsed.cost)
         )));
     }
 
     let task = parsed.tasks.into_iter().next().ok_or_else(|| {
-        McpGoogleAdsError::DataForSeo("DataForSEO response carried no task".to_string())
+        McpGoogleAdsError::DataForSeo(format!(
+            "DataForSEO response carried no task{}",
+            cost_note(parsed.cost)
+        ))
     })?;
 
     if task.status_code != DATAFORSEO_SUCCESS_CODE {
         return Err(McpGoogleAdsError::DataForSeo(format!(
-            "DataForSEO task returned status_code {} ({})",
+            "DataForSEO task returned status_code {} ({}){}",
             task.status_code,
-            task.status_message.trim()
+            truncate_for_error(task.status_message.trim().as_bytes()),
+            cost_note(parsed.cost)
         )));
     }
 
@@ -183,7 +195,7 @@ fn parse_keyword_ideas_response(bytes: &[u8]) -> Result<KeywordIdeas> {
         .collect();
 
     Ok(KeywordIdeas {
-        cost: parsed.cost,
+        cost: parsed.cost.unwrap_or_default(),
         ideas,
     })
 }
@@ -240,8 +252,9 @@ fn validate_seed_keywords(seed_keywords: &[String]) -> Result<()> {
         let chars = keyword.chars().count();
         if chars > MAX_KEYWORD_CHARS {
             return Err(McpGoogleAdsError::Validation(format!(
-                "seed keyword {keyword:?} is {chars} characters, over the \
-                 {MAX_KEYWORD_CHARS}-character limit"
+                "seed keyword {} is {chars} characters, over the \
+                 {MAX_KEYWORD_CHARS}-character limit",
+                truncate_for_error(format!("{keyword:?}").as_bytes())
             )));
         }
     }
@@ -270,7 +283,7 @@ async fn read_bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
     while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
         if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
             return Err(McpGoogleAdsError::DataForSeo(format!(
-                "DataForSEO response exceeds the {MAX_RESPONSE_BYTES}-byte limit"
+                "DataForSEO response exceeds the {MAX_RESPONSE_BYTES}-byte limit; {MAY_BE_BILLED}"
             )));
         }
         buf.extend_from_slice(&chunk);
@@ -283,9 +296,9 @@ async fn read_bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
 /// The password is never part of it.
 fn map_transport_error(error: reqwest::Error) -> McpGoogleAdsError {
     if error.is_timeout() {
-        McpGoogleAdsError::DataForSeo(
-            "DataForSEO request timed out before a response was received".to_string(),
-        )
+        McpGoogleAdsError::DataForSeo(format!(
+            "DataForSEO request timed out before a response was received; {MAY_BE_BILLED}"
+        ))
     } else {
         McpGoogleAdsError::DataForSeo(format!("DataForSEO request failed: {error}"))
     }
@@ -298,6 +311,13 @@ fn truncate_for_error(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Cite the cost the response reported, when it carried one.
+/// A failed task can still have been billed.
+fn cost_note(cost: Option<f64>) -> String {
+    cost.map(|c| format!("; the response reported a cost of {c}"))
+        .unwrap_or_default()
+}
+
 // Response envelope from DataForSEO; extra fields ignored.
 // unknown-fields-allowed: DataForSEO Keywords Data API response
 #[derive(Debug, Deserialize)]
@@ -308,7 +328,7 @@ struct ApiResponse {
     #[serde(default)]
     status_message: String,
     #[serde(default)]
-    cost: f64,
+    cost: Option<f64>,
     #[serde(default)]
     tasks: Vec<ApiTask>,
 }

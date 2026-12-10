@@ -539,11 +539,11 @@ pub struct DiscoverKeywordsToolParams {
     /// `dataforseo` must be enabled in the server config.
     pub volume_source: Option<VolumeSource>,
     /// DataForSEO language code, e.g. `en`.
-    /// Only for the `dataforseo` source.
+    /// Only for the `dataforseo` source; refused with `google_ads`.
     /// Omitted, no language is sent.
     pub language_code: Option<String>,
     /// DataForSEO location code, e.g. `2840`.
-    /// Only for the `dataforseo` source.
+    /// Only for the `dataforseo` source; refused with `google_ads`.
     /// Omitted means worldwide results.
     pub location_code: Option<u32>,
 }
@@ -2069,6 +2069,16 @@ impl GoogleAdsMcp {
     ) -> String {
         match params.volume_source.unwrap_or_default() {
             VolumeSource::GoogleAds => {
+                // The Keyword Planner path takes no language or location.
+                // Refuse them rather than answer unfiltered.
+                if params.language_code.is_some() || params.location_code.is_some() {
+                    return error_response(&error::McpGoogleAdsError::Validation(
+                        "language_code and location_code only apply with \
+                         volume_source=\"dataforseo\""
+                            .to_string(),
+                    ))
+                    .to_string();
+                }
                 let cid = self.resolve_customer_id(params.customer_id.as_deref());
                 self.run_tool(|client| async move {
                     tools::keyword_planner::discover_keywords(&client, &cid, params.seed_keywords)
@@ -2582,5 +2592,96 @@ mod tests {
             dfs.received_requests().await.unwrap().is_empty(),
             "a disabled source must send nothing"
         );
+    }
+
+    /// Output must be a refusal that names `volume_source`.
+    /// It must not have reached authentication or the network.
+    async fn assert_refused_naming_volume_source(
+        volume_source: Option<VolumeSource>,
+        language_code: Option<String>,
+        location_code: Option<u32>,
+    ) {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(true, dfs.uri())).unwrap();
+        let params = DiscoverKeywordsToolParams {
+            language_code,
+            location_code,
+            ..discover_params(volume_source)
+        };
+
+        let output = server.discover_keywords(Parameters(params)).await;
+
+        let parsed: serde_json::Value = serde_json::from_str(&output)
+            .unwrap_or_else(|e| panic!("tool output must be JSON ({e}), got: {output}"));
+        let error = parsed["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("volume_source") && error.contains("dataforseo"),
+            "the refusal must name volume_source and the dataforseo value, got: {output}"
+        );
+        assert!(
+            !output.contains("Credentials file not found"),
+            "the refusal must come before the Google Ads path, got: {output}"
+        );
+        assert!(
+            dfs.received_requests().await.unwrap().is_empty(),
+            "a refused call must send nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_google_ads_source_refuses_language_code() {
+        assert_refused_naming_volume_source(
+            Some(VolumeSource::GoogleAds),
+            Some("en".to_string()),
+            None,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_google_ads_source_refuses_location_code() {
+        assert_refused_naming_volume_source(Some(VolumeSource::GoogleAds), None, Some(2840)).await;
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_default_source_refuses_language_and_location_code() {
+        assert_refused_naming_volume_source(None, Some("en".to_string()), Some(2840)).await;
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_google_ads_source_without_language_or_location_is_unchanged() {
+        let server =
+            GoogleAdsMcp::new(config_with_dataforseo(true, "http://unused".to_string())).unwrap();
+
+        let output = server
+            .discover_keywords(Parameters(discover_params(Some(VolumeSource::GoogleAds))))
+            .await;
+
+        assert!(
+            output.contains("Credentials file not found"),
+            "an explicit google_ads source must stay on the Google Ads path, got: {output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_dataforseo_source_still_sends_language_and_location_code() {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(true, dfs.uri())).unwrap();
+        let params = DiscoverKeywordsToolParams {
+            language_code: Some("en".to_string()),
+            location_code: Some(2840),
+            ..discover_params(Some(VolumeSource::DataForSeo))
+        };
+
+        let output = server.discover_keywords(Parameters(params)).await;
+
+        let parsed: serde_json::Value = serde_json::from_str(&output)
+            .unwrap_or_else(|e| panic!("tool output must be JSON ({e}), got: {output}"));
+        assert_eq!(parsed["volume_source"], "dataforseo");
+        let requests = dfs.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body[0]["language_code"], "en");
+        assert_eq!(body[0]["location_code"], 2840);
     }
 }
