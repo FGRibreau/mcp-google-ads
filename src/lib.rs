@@ -2476,4 +2476,111 @@ mod tests {
             tools.len()
         );
     }
+
+    /// Google credentials are absent.
+    /// The Keyword Planner path stops at authentication.
+    /// It never reaches the network.
+    /// The DataForSEO source points at `base_url`.
+    fn config_with_dataforseo(enabled: bool, base_url: String) -> Config {
+        let mut config = Config::default();
+        config.google = config::GoogleConfig {
+            credentials_path: std::path::PathBuf::from("/tmp/__nonexistent_creds__.json"),
+            token_path: std::path::PathBuf::from("/tmp/__nonexistent_token__.json"),
+        };
+        config.dataforseo = config::DataForSeoConfig {
+            enabled,
+            login: "test-login".to_string(),
+            password: config::Secret::new("test-password"),
+            base_url,
+            timeout: std::time::Duration::from_secs(30),
+        };
+        config
+    }
+
+    fn discover_params(volume_source: Option<VolumeSource>) -> DiscoverKeywordsToolParams {
+        DiscoverKeywordsToolParams {
+            customer_id: None,
+            seed_keywords: vec!["phone".to_string()],
+            volume_source,
+            language_code: None,
+            location_code: None,
+        }
+    }
+
+    async fn dataforseo_mock_answering_one_idea() -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let mock = wiremock::MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/v3/keywords_data/google_ads/keywords_for_keywords/live",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status_code": 20000,
+                "status_message": "Ok.",
+                "cost": 0.075,
+                "tasks": [{
+                    "status_code": 20000,
+                    "result": [{"keyword": "phone case", "search_volume": 1830}]
+                }]
+            })))
+            .mount(&mock)
+            .await;
+        mock
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_without_volume_source_stays_on_google_ads() {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(true, dfs.uri())).unwrap();
+
+        let output = server
+            .discover_keywords(Parameters(discover_params(None)))
+            .await;
+
+        assert!(
+            output.contains("Credentials file not found"),
+            "the default source must be the Google Ads path, got: {output}"
+        );
+        assert!(
+            dfs.received_requests().await.unwrap().is_empty(),
+            "an enabled DataForSEO source must stay untouched unless asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_dataforseo_source_uses_dataforseo_only() {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(true, dfs.uri())).unwrap();
+
+        let output = server
+            .discover_keywords(Parameters(discover_params(Some(VolumeSource::DataForSeo))))
+            .await;
+
+        let parsed: serde_json::Value = serde_json::from_str(&output)
+            .unwrap_or_else(|e| panic!("tool output must be JSON ({e}), got: {output}"));
+        assert_eq!(parsed["volume_source"], "dataforseo");
+        assert_eq!(parsed["keyword_ideas"][0]["keyword"], "phone case");
+        assert_eq!(dfs.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn discover_keywords_dataforseo_source_while_disabled_names_the_flag() {
+        let dfs = dataforseo_mock_answering_one_idea().await;
+        let server = GoogleAdsMcp::new(config_with_dataforseo(false, dfs.uri())).unwrap();
+
+        let output = server
+            .discover_keywords(Parameters(discover_params(Some(VolumeSource::DataForSeo))))
+            .await;
+
+        assert!(
+            output.contains("GOOGLE_ADS_DATAFORSEO_ENABLED"),
+            "the error must say how to enable the source, got: {output}"
+        );
+        assert!(
+            dfs.received_requests().await.unwrap().is_empty(),
+            "a disabled source must send nothing"
+        );
+    }
 }
