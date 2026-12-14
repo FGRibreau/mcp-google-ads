@@ -18,6 +18,7 @@ pub fn test_config() -> Config {
         google: mcp_google_ads::config::GoogleConfig {
             credentials_path: PathBuf::from("/tmp/__nonexistent_creds__.json"),
             token_path: PathBuf::from("/tmp/__nonexistent_token__.json"),
+            access_token: None,
         },
         ads: mcp_google_ads::config::AdsConfig {
             developer_token: "test-developer-token".to_string(),

@@ -196,6 +196,24 @@ Clients then send it on every request:
 curl -H "X-API-Key: $GOOGLE_ADS_MCP_API_KEY" http://localhost:8080/mcp ...
 ```
 
+#### Per-request Google Ads identity
+
+On the HTTP transport, a caller can run its requests under its own Google Ads identity instead of the server's credentials:
+
+| Header | Effect |
+|---|---|
+| `X-Google-Ads-Access-Token` | OAuth2 access token sent to Google as the bearer, in place of the one obtained from `GOOGLE_ADS_CREDENTIALS_PATH`. Its presence turns the override on. |
+| `X-Google-Ads-Login-Customer-Id` | Optional, only with `X-Google-Ads-Access-Token`: manager (MCC) account the token goes through, 10 digits (`123-456-7890` accepted). When absent, no `login-customer-id` is sent at all: `GOOGLE_ADS_LOGIN_CUSTOMER_ID` belongs to the server's credentials and is not reused. |
+
+```bash
+curl -H "X-API-Key: $GOOGLE_ADS_MCP_API_KEY" \
+     -H "X-Google-Ads-Access-Token: $ACCESS_TOKEN" \
+     -H "X-Google-Ads-Login-Customer-Id: 123-456-7890" \
+     http://localhost:8080/mcp ...
+```
+
+The server answers `400` without calling Google when `X-Google-Ads-Login-Customer-Id` comes without `X-Google-Ads-Access-Token`, or when either header is empty, repeated or malformed: a blank token is never taken as "use the server's credentials". The developer token stays the server's (`GOOGLE_ADS_DEVELOPER_TOKEN`); `X-API-Key` still authenticates the caller to the server itself. The token is used as is and not refreshed: the caller sends a valid one. These headers have no equivalent on stdio.
+
 Put a reverse proxy in front for TLS before exposing this beyond localhost or a private network.
 
 ---

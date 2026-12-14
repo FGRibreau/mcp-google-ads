@@ -5,6 +5,22 @@ All notable changes to `mcp-google-ads` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- On the HTTP transport, a request can carry its own Google Ads identity in
+  place of the server's credentials. `X-Google-Ads-Access-Token` turns the
+  override on: Google receives that token as the bearer.
+  `X-Google-Ads-Login-Customer-Id` optionally goes with it; when absent, no
+  `login-customer-id` is sent, the configured `GOOGLE_ADS_LOGIN_CUSTOMER_ID`
+  belonging to the server's credentials and not the caller's.
+  `X-Google-Ads-Login-Customer-Id` alone, or either header empty, repeated or
+  malformed, is answered with a `400` before any call to Google, so a blank
+  token never silently falls back to the server's identity. The developer
+  token stays the server's. `health_check` reports where the token comes from
+  and the login customer ID in use.
+
 ## [0.13.1] - 2026-10-23
 
 ### Fixed

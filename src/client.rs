@@ -274,11 +274,17 @@ impl GoogleAdsClient {
     /// Build common headers for Google Ads API requests, without the
     /// `login-customer-id` header.
     ///
+    /// The bearer token is the request's own access token when one was given
+    /// (`config.google.access_token`, set from the `X-Google-Ads-Access-Token`
+    /// header), sent as is. Otherwise it comes from the credentials file.
+    ///
     /// When the base URL points anywhere other than the real Google Ads host
     /// (e.g. a `wiremock` server) and no credentials file exists, this falls
     /// back to a static dummy bearer token so tests don't need an OAuth2 flow.
     async fn build_base_headers(&self) -> Result<reqwest::header::HeaderMap> {
-        let token = if self.is_test_base_url() && !self.config.google.credentials_path.exists() {
+        let token = if let Some(ref token) = self.config.google.access_token {
+            token.as_str().to_string()
+        } else if self.is_test_base_url() && !self.config.google.credentials_path.exists() {
             "test-access-token".to_string()
         } else {
             auth::get_access_token(&self.config).await?

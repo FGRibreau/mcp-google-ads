@@ -80,12 +80,16 @@ async fn run_http(config: Config) -> Result<()> {
         http_config,
     );
 
-    let router =
-        axum::Router::new()
-            .nest_service("/mcp", service)
-            .layer(axum::middleware::from_fn(move |req, next| {
-                mcp_google_ads::http_auth::check_api_key(api_key.clone(), req, next)
-            }));
+    let router = axum::Router::new()
+        .nest_service("/mcp", service)
+        // Layers run outermost-last: the X-API-Key check runs first, then
+        // the caller's Google Ads identity is read from its headers.
+        .layer(axum::middleware::from_fn(
+            mcp_google_ads::http_auth::extract_google_ads_auth,
+        ))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            mcp_google_ads::http_auth::check_api_key(api_key.clone(), req, next)
+        }));
 
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await

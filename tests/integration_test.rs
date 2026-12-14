@@ -57,6 +57,7 @@ fn test_config() -> Config {
         google: mcp_google_ads::config::GoogleConfig {
             credentials_path: std::path::PathBuf::from(credentials_path),
             token_path: std::path::PathBuf::from(token_path),
+            access_token: None,
         },
         ads: mcp_google_ads::config::AdsConfig {
             developer_token,

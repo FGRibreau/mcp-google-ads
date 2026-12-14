@@ -910,13 +910,25 @@ impl GoogleAdsMcp {
                 "configured"
             }
         ));
+        if self.config.google.access_token.is_some() {
+            status.push("Access token: from the X-Google-Ads-Access-Token header".to_string());
+        } else {
+            status.push(format!(
+                "Credentials file: {}",
+                if self.config.google.credentials_path.exists() {
+                    "found"
+                } else {
+                    "not found"
+                }
+            ));
+        }
         status.push(format!(
-            "Credentials file: {}",
-            if self.config.google.credentials_path.exists() {
-                "found"
-            } else {
-                "not found"
-            }
+            "Login customer ID: {}",
+            self.config
+                .ads
+                .login_customer_id
+                .as_deref()
+                .unwrap_or("none")
         ));
         status.push(format!(
             "Safety - dry run required: {}",
@@ -2693,6 +2705,41 @@ impl GoogleAdsMcp {
 
 #[rmcp::tool_handler(router = self.tool_router)]
 impl rmcp::ServerHandler for GoogleAdsMcp {
+    /// Runs the tool with the Google Ads identity of the request when it has
+    /// one: on the `Http` transport, `http_auth::extract_google_ads_auth`
+    /// leaves a [`config::GoogleAdsAuthOverride`] in the HTTP request's
+    /// extensions, which `rmcp` hands over here. The tool then runs on a copy
+    /// of this server whose config carries the caller's access token and login
+    /// customer ID, so every client it builds uses them. Without one (stdio,
+    /// or no `X-Google-Ads-Access-Token`), the configured identity applies.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let auth = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<config::GoogleAdsAuthOverride>())
+            .cloned();
+
+        match auth {
+            Some(auth) => {
+                let scoped = Self {
+                    config: self.config.with_auth_override(&auth),
+                    tool_router: self.tool_router.clone(),
+                };
+                let tcc =
+                    rmcp::handler::server::tool::ToolCallContext::new(&scoped, request, context);
+                self.tool_router.call(tcc).await
+            }
+            None => {
+                let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+                self.tool_router.call(tcc).await
+            }
+        }
+    }
+
     fn get_info(&self) -> rmcp::model::ServerInfo {
         rmcp::model::ServerInfo::new(
             rmcp::model::ServerCapabilities::builder()
