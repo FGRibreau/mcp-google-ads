@@ -44,7 +44,100 @@ pub enum McpGoogleAdsError {
     Json(#[from] serde_json::Error),
 }
 
+/// Who has to act on an error, for errors about Google Ads credentials and
+/// access. Carried as `error_type` in tool error responses, so the caller can
+/// react without parsing messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorType {
+    /// Google rejected the caller's access token (expired, revoked, invalid):
+    /// the caller must obtain a new one, e.g. by having the user reconnect.
+    Authentication,
+    /// The credentials are valid but cannot reach this account (login customer
+    /// ID missing or not above the account, rights withdrawn). Not retried
+    /// with other credentials.
+    Access,
+    /// The server's own setup is at fault (its credentials file, its developer
+    /// token): nothing the user can fix by reconnecting.
+    Server,
+}
+
+impl ErrorType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Authentication => "AUTHENTICATION",
+            Self::Access => "ACCESS",
+            Self::Server => "SERVER",
+        }
+    }
+}
+
+/// Google Ads error codes that point at the server's developer token or Cloud
+/// project rather than at the user's credentials.
+fn is_server_setup_code(code: &str) -> bool {
+    code.contains("DEVELOPER_TOKEN") || code == "PROJECT_DISABLED"
+}
+
 impl McpGoogleAdsError {
+    /// Classify an error about credentials or account access, if it is one.
+    ///
+    /// - `Auth`: the server could not obtain a token from its own credentials
+    ///   file (`Server`). A caller's token never goes through this path.
+    /// - `GoogleAds`: an error code about the developer token or the Cloud
+    ///   project is `Server`; otherwise HTTP 401 (`UNAUTHENTICATED`) is
+    ///   `Authentication` and HTTP 403 (`PERMISSION_DENIED`) is `Access`.
+    ///   `GoogleAdsClient` turns a 401 on the server's own token into `Auth`,
+    ///   so `Authentication` only ever means the caller's token.
+    /// - anything else: `None`.
+    pub fn error_type(&self) -> Option<ErrorType> {
+        match self {
+            Self::Auth(_) => Some(ErrorType::Server),
+            Self::GoogleAds {
+                message,
+                error_code,
+                ..
+            } => {
+                if self
+                    .google_ads_error_codes()
+                    .iter()
+                    .any(|c| is_server_setup_code(c))
+                {
+                    return Some(ErrorType::Server);
+                }
+                match error_code.as_deref() {
+                    Some("UNAUTHENTICATED") => Some(ErrorType::Authentication),
+                    Some("PERMISSION_DENIED") => Some(ErrorType::Access),
+                    Some(_) => None,
+                    // A body that wasn't JSON: fall back on the HTTP status,
+                    // which `parse_google_ads_error` puts first in the message.
+                    None if message.starts_with("[401") => Some(ErrorType::Authentication),
+                    None if message.starts_with("[403") => Some(ErrorType::Access),
+                    None => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The Google Ads error codes (`errorCode` values, e.g.
+    /// `USER_PERMISSION_DENIED`) of the `GoogleAdsFailure` details.
+    pub fn google_ads_error_codes(&self) -> Vec<String> {
+        let Self::GoogleAds { details, .. } = self else {
+            return Vec::new();
+        };
+        details
+            .iter()
+            .filter_map(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+            .filter_map(|d| d.get("errors").and_then(|e| e.as_array()).cloned())
+            .flatten()
+            .filter_map(|e| e.get("errorCode").and_then(|c| c.as_object()).cloned())
+            .flat_map(|code| {
+                code.values()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// The API puts the actionable text (field paths, codes such as
     /// `FIELD_HAS_SUBFIELDS`) in `details`, which the `Display` impl drops.
     /// Pull those out so tool responses can carry them.
@@ -92,6 +185,9 @@ impl McpGoogleAdsError {
         } = self
         {
             payload["error_code"] = serde_json::json!(code);
+        }
+        if let Some(error_type) = self.error_type() {
+            payload["error_type"] = serde_json::json!(error_type.as_str());
         }
         payload
     }
@@ -236,5 +332,85 @@ mod tests {
         assert!(payload.get("api_errors").is_none());
         assert!(payload.get("error_code").is_none());
         assert_eq!(payload["error"], "Validation error: no changes specified");
+    }
+
+    fn google_ads(status: &str, error_code: Option<&str>, codes: &[&str]) -> McpGoogleAdsError {
+        let errors: Vec<_> = codes
+            .iter()
+            .map(|c| serde_json::json!({"errorCode": {"authorizationError": c}, "message": "m"}))
+            .collect();
+        McpGoogleAdsError::GoogleAds {
+            message: format!("[{status}] message"),
+            error_code: error_code.map(str::to_string),
+            details: if codes.is_empty() {
+                Vec::new()
+            } else {
+                vec![serde_json::json!({"errors": errors}).to_string()]
+            },
+        }
+    }
+
+    #[test]
+    fn unauthenticated_is_an_authentication_error() {
+        let err = google_ads("401 Unauthorized", Some("UNAUTHENTICATED"), &[]);
+        assert_eq!(err.error_type(), Some(ErrorType::Authentication));
+        assert_eq!(err.to_json()["error_type"], "AUTHENTICATION");
+    }
+
+    #[test]
+    fn permission_denied_is_an_access_error() {
+        let err = google_ads(
+            "403 Forbidden",
+            Some("PERMISSION_DENIED"),
+            &["USER_PERMISSION_DENIED"],
+        );
+        assert_eq!(err.error_type(), Some(ErrorType::Access));
+        assert_eq!(err.to_json()["error_type"], "ACCESS");
+    }
+
+    #[test]
+    fn developer_token_errors_are_the_servers() {
+        for code in [
+            "DEVELOPER_TOKEN_NOT_APPROVED",
+            "DEVELOPER_TOKEN_PROHIBITED",
+            "PROJECT_DISABLED",
+        ] {
+            let err = google_ads("403 Forbidden", Some("PERMISSION_DENIED"), &[code]);
+            assert_eq!(err.error_type(), Some(ErrorType::Server), "{code}");
+        }
+    }
+
+    #[test]
+    fn non_json_bodies_fall_back_on_the_http_status() {
+        assert_eq!(
+            google_ads("401 Unauthorized", None, &[]).error_type(),
+            Some(ErrorType::Authentication)
+        );
+        assert_eq!(
+            google_ads("403 Forbidden", None, &[]).error_type(),
+            Some(ErrorType::Access)
+        );
+        assert_eq!(
+            google_ads("500 Internal Server Error", None, &[]).error_type(),
+            None
+        );
+    }
+
+    #[test]
+    fn server_credential_failures_are_the_servers() {
+        let err = McpGoogleAdsError::Auth("Credentials file not found".to_string());
+        assert_eq!(err.to_json()["error_type"], "SERVER");
+    }
+
+    #[test]
+    fn other_errors_carry_no_error_type() {
+        assert!(google_ads("400 Bad Request", Some("INVALID_ARGUMENT"), &[])
+            .to_json()
+            .get("error_type")
+            .is_none());
+        assert!(McpGoogleAdsError::Validation("x".to_string())
+            .to_json()
+            .get("error_type")
+            .is_none());
     }
 }

@@ -340,6 +340,26 @@ impl GoogleAdsClient {
             .starts_with("https://googleads.googleapis.com")
     }
 
+    /// The error for a failed Google Ads call.
+    ///
+    /// A 401 means Google rejected the bearer token. When that token is the
+    /// caller's (`X-Google-Ads-Access-Token`), it stays a Google Ads error,
+    /// classified `AUTHENTICATION` so the caller can have the user reconnect.
+    /// When it is the server's own, freshly obtained from its credentials
+    /// file, the fault is the server's setup: it becomes an `Auth` error,
+    /// classified `SERVER`, so a caller is never asked to reconnect for it.
+    fn google_ads_error(&self, status: reqwest::StatusCode, body: &str) -> McpGoogleAdsError {
+        let error = parse_google_ads_error(status, body);
+        if self.config.google.access_token.is_none()
+            && error.error_type() == Some(crate::error::ErrorType::Authentication)
+        {
+            return McpGoogleAdsError::Auth(format!(
+                "Google rejected the server's own credentials: {error}"
+            ));
+        }
+        error
+    }
+
     /// Execute a GAQL query via the Google Ads search endpoint.
     /// Handles pagination automatically.
     pub async fn search(&self, customer_id: &str, query: &str) -> Result<Vec<serde_json::Value>> {
@@ -382,7 +402,7 @@ impl GoogleAdsClient {
             if !response.status().is_success() {
                 let status = response.status();
                 let error_body = response.text().await.unwrap_or_default();
-                return Err(parse_google_ads_error(status, &error_body));
+                return Err(self.google_ads_error(status, &error_body));
             }
 
             let response_json: serde_json::Value = response.json().await?;
@@ -421,7 +441,7 @@ impl GoogleAdsClient {
         if !response.status().is_success() {
             let status = response.status();
             let error_body = response.text().await.unwrap_or_default();
-            return Err(parse_google_ads_error(status, &error_body));
+            return Err(self.google_ads_error(status, &error_body));
         }
 
         let parsed: ListAccessibleCustomersResponse = response.json().await?;
@@ -462,7 +482,7 @@ impl GoogleAdsClient {
         if !response.status().is_success() {
             let status = response.status();
             let error_body = response.text().await.unwrap_or_default();
-            return Err(parse_google_ads_error(status, &error_body));
+            return Err(self.google_ads_error(status, &error_body));
         }
 
         let response_json: serde_json::Value = response.json().await?;
@@ -571,7 +591,7 @@ impl GoogleAdsClient {
         if !response.status().is_success() {
             let status = response.status();
             let error_body = response.text().await.unwrap_or_default();
-            return Err(parse_google_ads_error(status, &error_body));
+            return Err(self.google_ads_error(status, &error_body));
         }
 
         let mutate_response: MutateResponse = response.json().await?;
@@ -634,7 +654,7 @@ impl GoogleAdsClient {
         if !response.status().is_success() {
             let status = response.status();
             let error_body = response.text().await.unwrap_or_default();
-            return Err(parse_google_ads_error(status, &error_body));
+            return Err(self.google_ads_error(status, &error_body));
         }
 
         let parsed: ApplyRecommendationResponse = response.json().await?;
@@ -674,7 +694,7 @@ impl GoogleAdsClient {
         if !response.status().is_success() {
             let status = response.status();
             let error_body = response.text().await.unwrap_or_default();
-            return Err(parse_google_ads_error(status, &error_body));
+            return Err(self.google_ads_error(status, &error_body));
         }
 
         let parsed: DismissRecommendationResponse = response.json().await?;

@@ -1,3 +1,8 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use yup_oauth2::authenticator::DefaultAuthenticator;
+
 use crate::config::Config;
 use crate::error::{McpGoogleAdsError, Result};
 
@@ -32,12 +37,63 @@ fn detect_auth_mode(credentials: &serde_json::Value) -> Result<AuthMode> {
     ))
 }
 
-/// Get an access token for the Google Ads API.
+/// Authenticators already built, one per credentials setup (credentials file
+/// and token file). Each keeps its access token in memory and renews it shortly
+/// before it expires, so a request only reaches Google's token endpoint when
+/// the token actually needs renewing — not on every Google Ads call.
+///
+/// The credentials and token files are read once per setup, when its
+/// authenticator is built: a change to them takes effect on restart.
+static AUTHENTICATORS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<(PathBuf, PathBuf), DefaultAuthenticator>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Get an access token for the Google Ads API from the server's own
+/// credentials (a caller's token never comes through here).
 ///
 /// Supports two modes:
 /// - Service account: uses a service account JSON key file
 /// - Authorized user: uses client_id/client_secret from credentials.json and refresh_token from token.json
 pub async fn get_access_token(config: &Config) -> Result<String> {
+    let auth = authenticator(config).await?;
+
+    let token = auth
+        .token(&[GOOGLE_ADS_SCOPE])
+        .await
+        .map_err(|e| McpGoogleAdsError::Auth(format!("Failed to get access token: {}", e)))?;
+
+    token
+        .token()
+        .map(|t| t.to_string())
+        .ok_or_else(|| McpGoogleAdsError::Auth("Access token was empty".to_string()))
+}
+
+/// The authenticator for this config's credentials, built on first use and
+/// reused after. A failed build is not kept: the next call tries again.
+async fn authenticator(config: &Config) -> Result<DefaultAuthenticator> {
+    let key = (
+        config.google.credentials_path.clone(),
+        config.google.token_path.clone(),
+    );
+    if let Some(auth) = cached_authenticators().get(&key) {
+        return Ok(auth.clone());
+    }
+
+    // Built without holding the lock: two first calls racing may both build
+    // one, and the first stored wins. Harmless, and only ever at start-up.
+    let auth = build_authenticator(config).await?;
+    Ok(cached_authenticators().entry(key).or_insert(auth).clone())
+}
+
+fn cached_authenticators(
+) -> std::sync::MutexGuard<'static, HashMap<(PathBuf, PathBuf), DefaultAuthenticator>> {
+    // A panic while holding the lock leaves the map itself consistent.
+    AUTHENTICATORS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+async fn build_authenticator(config: &Config) -> Result<DefaultAuthenticator> {
     let credentials_path = &config.google.credentials_path;
 
     if !credentials_path.exists() {
@@ -56,12 +112,14 @@ pub async fn get_access_token(config: &Config) -> Result<String> {
     let mode = detect_auth_mode(&credentials_json)?;
 
     match mode {
-        AuthMode::ServiceAccount => get_service_account_token(credentials_path).await,
-        AuthMode::AuthorizedUser => get_authorized_user_token(config, &credentials_json).await,
+        AuthMode::ServiceAccount => service_account_authenticator(credentials_path).await,
+        AuthMode::AuthorizedUser => authorized_user_authenticator(config, &credentials_json).await,
     }
 }
 
-async fn get_service_account_token(credentials_path: &std::path::Path) -> Result<String> {
+async fn service_account_authenticator(
+    credentials_path: &std::path::Path,
+) -> Result<DefaultAuthenticator> {
     let key = yup_oauth2::read_service_account_key(credentials_path)
         .await
         .map_err(|e| {
@@ -78,20 +136,13 @@ async fn get_service_account_token(credentials_path: &std::path::Path) -> Result
             ))
         })?;
 
-    let token = auth.token(&[GOOGLE_ADS_SCOPE]).await.map_err(|e| {
-        McpGoogleAdsError::Auth(format!("Failed to get service account token: {}", e))
-    })?;
-
-    token
-        .token()
-        .map(|t| t.to_string())
-        .ok_or_else(|| McpGoogleAdsError::Auth("Service account token was empty".to_string()))
+    Ok(auth)
 }
 
-async fn get_authorized_user_token(
+async fn authorized_user_authenticator(
     config: &Config,
     credentials_json: &serde_json::Value,
-) -> Result<String> {
+) -> Result<DefaultAuthenticator> {
     // Extract client_id and client_secret from credentials.json
     // Format: {"installed": {"client_id": "...", "client_secret": "..."}} or
     //         {"web": {"client_id": "...", "client_secret": "..."}} or
@@ -203,15 +254,7 @@ async fn get_authorized_user_token(
             ))
         })?;
 
-    let token = auth
-        .token(&[GOOGLE_ADS_SCOPE])
-        .await
-        .map_err(|e| McpGoogleAdsError::Auth(format!("Failed to get OAuth2 token: {}", e)))?;
-
-    token
-        .token()
-        .map(|t| t.to_string())
-        .ok_or_else(|| McpGoogleAdsError::Auth("OAuth2 token was empty".to_string()))
+    Ok(auth)
 }
 
 #[cfg(test)]

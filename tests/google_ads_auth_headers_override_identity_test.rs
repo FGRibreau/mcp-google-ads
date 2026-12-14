@@ -127,6 +127,10 @@ async fn google_ads_auth_headers_override_the_configured_identity() {
     // No header: the configured identity (test bypass token + configured MCC).
     let (status, body) = call_run_gaql(addr, &[]).await;
     assert!(status.is_success(), "got {status}: {body}");
+    assert!(
+        !body.contains(r#""isError":true"#),
+        "a successful call is not flagged as an error: {body}"
+    );
     assert_eq!(
         last_google_ads_headers(&mock).await,
         (

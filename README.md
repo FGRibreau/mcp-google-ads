@@ -214,6 +214,18 @@ curl -H "X-API-Key: $GOOGLE_ADS_MCP_API_KEY" \
 
 The server answers `400` without calling Google when `X-Google-Ads-Login-Customer-Id` comes without `X-Google-Ads-Access-Token`, or when either header is empty, repeated or malformed: a blank token is never taken as "use the server's credentials". The developer token stays the server's (`GOOGLE_ADS_DEVELOPER_TOKEN`); `X-API-Key` still authenticates the caller to the server itself. The token is used as is and not refreshed: the caller sends a valid one. These headers have no equivalent on stdio.
 
+#### Credential and access errors
+
+A tool error about Google Ads credentials or account access carries an `error_type`, so the caller can react without parsing messages:
+
+| `error_type` | Meaning | Typical Google answer |
+|---|---|---|
+| `AUTHENTICATION` | Google rejected the caller's `X-Google-Ads-Access-Token` (expired, revoked, invalid): obtain a new token, e.g. have the user reconnect | 401 `UNAUTHENTICATED` |
+| `ACCESS` | The credentials are valid but cannot reach this account: login customer ID missing or not above the account, rights withdrawn. Never retried with other credentials | 403 `PERMISSION_DENIED` (`USER_PERMISSION_DENIED`, …) |
+| `SERVER` | The server's own setup is at fault: its credentials file, a 401 on its own token, its developer token or Cloud project. Reconnecting the user does not help | `DEVELOPER_TOKEN_*`, `PROJECT_DISABLED`, or no call at all |
+
+Other errors (invalid argument, policy, safety guards…) carry no `error_type`. Every failed tool call is flagged `isError: true` in its MCP result, and its content is a JSON object with `error` and, when they apply, `error_type`, `error_code` and `api_errors`.
+
 Put a reverse proxy in front for TLS before exposing this beyond localhost or a private network.
 
 ---

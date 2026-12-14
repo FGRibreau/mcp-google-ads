@@ -2042,7 +2042,7 @@ impl GoogleAdsMcp {
             .await
         {
             Ok(id) => id,
-            Err(e) => return serde_json::json!({"error": e}).to_string(),
+            Err(e) => return error_response(&e).to_string(),
         };
         let config = self.config.clone();
 
@@ -2064,7 +2064,7 @@ impl GoogleAdsMcp {
             .await
         {
             Ok(id) => id,
-            Err(e) => return serde_json::json!({"error": e}).to_string(),
+            Err(e) => return error_response(&e).to_string(),
         };
         let config = self.config.clone();
 
@@ -2088,7 +2088,7 @@ impl GoogleAdsMcp {
             .await
         {
             Ok(id) => id,
-            Err(e) => return serde_json::json!({"error": e}).to_string(),
+            Err(e) => return error_response(&e).to_string(),
         };
         let config = self.config.clone();
 
@@ -2648,24 +2648,26 @@ impl GoogleAdsMcp {
     /// `customers/{cid}/adGroupAds/{ad_id}` alone fails with BAD_RESOURCE_ID.
     /// This helper runs a single GAQL query to retrieve the owning ad_group
     /// for the given ad, then assembles the composite id.
-    async fn resolve_ad_composite_id(&self, cid: &str, ad_id: &str) -> Result<String, String> {
+    async fn resolve_ad_composite_id(&self, cid: &str, ad_id: &str) -> error::Result<String> {
         if ad_id.contains('~') {
             return Ok(ad_id.to_string());
         }
-        let client = GoogleAdsClient::new(&self.config).map_err(|e| e.to_string())?;
+        // Errors stay typed: a Google error keeps its code and `error_type`
+        // (e.g. AUTHENTICATION for a rejected caller token) through
+        // `error_response`.
+        let client = GoogleAdsClient::new(&self.config)?;
         let query = format!(
             "SELECT ad_group.id FROM ad_group_ad WHERE ad_group_ad.ad.id = {}",
             ad_id
         );
-        let result = tools::reporting::run_gaql(&client, cid, &query, "json")
-            .await
-            .map_err(|e| e.to_string())?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(&result).map_err(|e| format!("invalid GAQL JSON: {e}"))?;
+        let result = tools::reporting::run_gaql(&client, cid, &query, "json").await?;
+        let parsed: serde_json::Value = serde_json::from_str(&result)?;
         let ag_id = parsed["results"][0]["adGroup"]["id"]
             .as_str()
             .ok_or_else(|| {
-                format!("no ad_group found for ad_id={ad_id} (does the ad exist in this customer?)")
+                error::McpGoogleAdsError::Validation(format!(
+                    "no ad_group found for ad_id={ad_id} (does the ad exist in this customer?)"
+                ))
             })?;
         Ok(format!("{}~{}", ag_id, ad_id))
     }
@@ -2677,7 +2679,7 @@ impl GoogleAdsMcp {
         cid: &str,
         entity_type: &str,
         entity_id: &str,
-    ) -> Result<String, String> {
+    ) -> error::Result<String> {
         if entity_type == "ad" {
             self.resolve_ad_composite_id(cid, entity_id).await
         } else {
@@ -2693,7 +2695,7 @@ impl GoogleAdsMcp {
     {
         let client = match GoogleAdsClient::new(&self.config) {
             Ok(c) => c,
-            Err(e) => return format!("{{\"error\": \"{}\"}}", e),
+            Err(e) => return error_response(&e).to_string(),
         };
 
         match f(client).await {
@@ -2701,6 +2703,41 @@ impl GoogleAdsMcp {
             Err(e) => error_response(&e).to_string(),
         }
     }
+}
+
+/// Flag a failed tool call as an error at the MCP level (`isError: true`).
+///
+/// Tools answer in text, and a failure is a JSON object with a top-level
+/// `error` key (`error_response`, `McpGoogleAdsError::to_json`, the read-only
+/// gate). Without this, a failure reached the client as a successful result
+/// it had to parse to notice. The content is unchanged: `error`,
+/// `error_type`, `error_code`, `api_errors` and hints are all still there.
+fn mark_tool_error(response: rmcp::model::CallToolResponse) -> rmcp::model::CallToolResponse {
+    match response {
+        rmcp::model::CallToolResponse::Complete(mut result) => {
+            // The router sets `isError: false` on every result built from a
+            // tool's text, so it is overridden here, never only filled in.
+            if result
+                .content
+                .iter()
+                .filter_map(|block| block.as_text())
+                .any(|text| is_error_payload(&text.text))
+            {
+                result.is_error = Some(true);
+            }
+            rmcp::model::CallToolResponse::Complete(result)
+        }
+        other => other,
+    }
+}
+
+/// Whether a tool's text answer is an error payload: a JSON object whose
+/// `error` key is set.
+fn is_error_payload(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|value| value.get("error").cloned())
+        .is_some_and(|error| !error.is_null())
 }
 
 #[rmcp::tool_handler(router = self.tool_router)]
@@ -2723,7 +2760,7 @@ impl rmcp::ServerHandler for GoogleAdsMcp {
             .and_then(|parts| parts.extensions.get::<config::GoogleAdsAuthOverride>())
             .cloned();
 
-        match auth {
+        let response = match auth {
             Some(auth) => {
                 let scoped = Self {
                     config: self.config.with_auth_override(&auth),
@@ -2737,7 +2774,8 @@ impl rmcp::ServerHandler for GoogleAdsMcp {
                 let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
                 self.tool_router.call(tcc).await
             }
-        }
+        }?;
+        Ok(mark_tool_error(response))
     }
 
     fn get_info(&self) -> rmcp::model::ServerInfo {
@@ -2799,5 +2837,16 @@ mod tests {
             "Expected at least 37 tools, got {}. Some tools may be missing from the router.",
             tools.len()
         );
+    }
+
+    #[test]
+    fn error_payloads_are_recognized() {
+        assert!(is_error_payload(r#"{"error": "Validation error: x"}"#));
+        assert!(is_error_payload(
+            r#"{"error": "Google Ads API error", "error_type": "ACCESS"}"#
+        ));
+        assert!(!is_error_payload(r#"{"results": []}"#));
+        assert!(!is_error_payload(r#"{"error": null}"#));
+        assert!(!is_error_payload("MCP Google Ads Server: OK"));
     }
 }

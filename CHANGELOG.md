@@ -20,6 +20,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   token never silently falls back to the server's identity. The developer
   token stays the server's. `health_check` reports where the token comes from
   and the login customer ID in use.
+- Tool errors about Google Ads credentials or access carry an `error_type`:
+  `AUTHENTICATION` when Google rejects the caller's own token (expired,
+  revoked: have the user reconnect), `ACCESS` when the credentials cannot
+  reach the account (HTTP 403), `SERVER` when the server's own setup is at
+  fault (its credentials file, a 401 on its own token, its developer token or
+  Cloud project), so a caller is never asked to reconnect for a server fault.
+  `pause_entity`, `enable_entity` and `remove_entity` on an ad now return
+  Google's error with its code and type instead of a bare message.
+- A failed tool call is flagged `isError: true` in its MCP result. Failures
+  came back as successful results the client had to parse to notice; the
+  content (`error`, `error_type`, `error_code`, `api_errors`) is unchanged.
+
+### Fixed
+
+- A tool whose Google Ads client could not be created answered with JSON built
+  by hand, invalid when the message held a quote; it now uses the same error
+  payload as every other failure.
+- The server's own credentials no longer cost a token exchange with Google on
+  every Google Ads call. The authenticator was rebuilt for each call, so its
+  access token was thrown away and a new one requested every time; it is now
+  built once per credentials file and reuses its token until it nears expiry.
+  The credentials and token files are read once: a change to them takes
+  effect on restart.
 
 ## [0.13.1] - 2026-10-23
 
