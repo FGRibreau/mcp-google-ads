@@ -2629,15 +2629,29 @@ impl GoogleAdsMcp {
     /// Check if write operations are allowed. Returns error JSON if read-only mode is active.
     fn check_write_allowed(&self) -> Option<String> {
         if self.config.read_only {
-            Some(
+            return Some(
                 serde_json::json!({
                     "error": "Write operations are disabled (GOOGLE_ADS_READ_ONLY=true)"
                 })
                 .to_string(),
-            )
-        } else {
-            None
+            );
         }
+        let missing = missing_caller_identity(&self.config);
+        if missing.is_empty() {
+            return None;
+        }
+        Some(
+            serde_json::json!({
+                "error": format!(
+                    "Write tools called over HTTP run only under the caller's identity: \
+                     missing {}. The server never runs a write under its own credentials.",
+                    missing.join(", ")
+                ),
+                "error_code": "CALLER_IDENTITY_REQUIRED",
+                "missing_headers": missing,
+            })
+            .to_string(),
+        )
     }
 
     /// Resolve the composite ad resource id `{ad_group_id}~{ad_id}` from a
@@ -2705,6 +2719,25 @@ impl GoogleAdsMcp {
     }
 }
 
+/// The headers a write tool needs and the request did not carry: over HTTP,
+/// the caller's access token and its ADK user and session IDs. Empty on stdio.
+fn missing_caller_identity(config: &Config) -> Vec<&'static str> {
+    if !config.caller.identity_required_for_writes {
+        return Vec::new();
+    }
+    let mut missing = Vec::new();
+    if config.google.access_token.is_none() {
+        missing.push("X-Google-Ads-Access-Token");
+    }
+    if config.caller.adk.user_id.is_none() {
+        missing.push("X-Adk-User-Id");
+    }
+    if config.caller.adk.session_id.is_none() {
+        missing.push("X-Adk-Session-Id");
+    }
+    missing
+}
+
 /// Flag a failed tool call as an error at the MCP level (`isError: true`).
 ///
 /// Tools answer in text, and a failure is a JSON object with a top-level
@@ -2742,28 +2775,45 @@ fn is_error_payload(text: &str) -> bool {
 
 #[rmcp::tool_handler(router = self.tool_router)]
 impl rmcp::ServerHandler for GoogleAdsMcp {
-    /// Runs the tool with the Google Ads identity of the request when it has
-    /// one: on the `Http` transport, `http_auth::extract_google_ads_auth`
-    /// leaves a [`config::GoogleAdsAuthOverride`] in the HTTP request's
-    /// extensions, which `rmcp` hands over here. The tool then runs on a copy
-    /// of this server whose config carries the caller's access token and login
-    /// customer ID, so every client it builds uses them. Without one (stdio,
-    /// or no `X-Google-Ads-Access-Token`), the configured identity applies.
+    /// Runs the tool with the caller of the request.
+    ///
+    /// Over HTTP, `http_auth::extract_google_ads_auth` leaves in the HTTP
+    /// request's extensions the caller's Google Ads identity
+    /// ([`config::GoogleAdsAuthOverride`], when it sent a token) and its ADK
+    /// user and session ([`config::AdkContext`]); `rmcp` hands them over here.
+    /// The tool then runs on a copy of this server whose config carries them,
+    /// so every client it builds uses the caller's token and login customer
+    /// ID, and its write tools require that identity
+    /// (`check_write_allowed`). On stdio the configured identity applies.
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        let auth = context
+        let scoped_config = context
             .extensions
             .get::<axum::http::request::Parts>()
-            .and_then(|parts| parts.extensions.get::<config::GoogleAdsAuthOverride>())
-            .cloned();
+            .map(|parts| {
+                let mut request_config =
+                    match parts.extensions.get::<config::GoogleAdsAuthOverride>() {
+                        Some(auth) => self.config.with_auth_override(auth),
+                        None => self.config.clone(),
+                    };
+                request_config.caller = config::CallerContext {
+                    identity_required_for_writes: true,
+                    adk: parts
+                        .extensions
+                        .get::<config::AdkContext>()
+                        .cloned()
+                        .unwrap_or_default(),
+                };
+                request_config
+            });
 
-        let response = match auth {
-            Some(auth) => {
+        let response = match scoped_config {
+            Some(config) => {
                 let scoped = Self {
-                    config: self.config.with_auth_override(&auth),
+                    config,
                     tool_router: self.tool_router.clone(),
                 };
                 let tcc =
@@ -2837,6 +2887,32 @@ mod tests {
             "Expected at least 37 tools, got {}. Some tools may be missing from the router.",
             tools.len()
         );
+    }
+
+    #[test]
+    fn writes_over_stdio_need_no_caller_identity() {
+        assert!(missing_caller_identity(&Config::default()).is_empty());
+    }
+
+    #[test]
+    fn writes_over_http_need_the_token_and_both_adk_ids() {
+        let mut config = Config::default();
+        config.caller.identity_required_for_writes = true;
+        assert_eq!(
+            missing_caller_identity(&config),
+            vec![
+                "X-Google-Ads-Access-Token",
+                "X-Adk-User-Id",
+                "X-Adk-Session-Id"
+            ]
+        );
+
+        config.google.access_token = Some(config::AccessToken::new("ya29.caller"));
+        config.caller.adk = config::AdkContext {
+            user_id: Some("user".to_string()),
+            session_id: Some("session".to_string()),
+        };
+        assert!(missing_caller_identity(&config).is_empty());
     }
 
     #[test]

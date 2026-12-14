@@ -107,6 +107,27 @@ pub struct GoogleAdsAuthOverride {
     pub login_customer_id: Option<String>,
 }
 
+/// Who, in the calling agent (ADK), is behind one request: the
+/// `X-Adk-User-Id` and `X-Adk-Session-Id` headers. Written to the audit log
+/// with each mutation; required, with the caller's access token, by every
+/// write tool called over HTTP.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdkContext {
+    pub user_id: Option<String>,
+    pub session_id: Option<String>,
+}
+
+/// The caller of one request, as far as the server knows it. Empty
+/// (`Default`) on stdio and outside a tool call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallerContext {
+    /// Set for a request that came over HTTP: its write tools then refuse to
+    /// run without the caller's access token and ADK user and session IDs,
+    /// never falling back on the server's own credentials.
+    pub identity_required_for_writes: bool,
+    pub adk: AdkContext,
+}
+
 #[derive(Debug, Clone)]
 pub struct GoogleConfig {
     pub credentials_path: PathBuf,
@@ -201,6 +222,9 @@ pub struct Config {
     /// leaves the transport unauthenticated — anyone who can reach the port
     /// and pass the `Host` allowlist can call every tool.
     pub api_key: Option<String>,
+    /// The caller of the current request. Never read from the environment:
+    /// set for one tool call by `GoogleAdsMcp::call_tool`.
+    pub caller: CallerContext,
 }
 
 impl Config {
@@ -266,6 +290,7 @@ impl Config {
             api_key: std::env::var("GOOGLE_ADS_MCP_API_KEY")
                 .ok()
                 .filter(|v| !v.is_empty()),
+            caller: CallerContext::default(),
         })
     }
 }

@@ -159,6 +159,9 @@ async fn apply_plan(
                 dry_run: false,
                 result: "SUCCESS",
                 error: "",
+                login_customer_id: config.ads.login_customer_id.as_deref(),
+                adk_user_id: config.caller.adk.user_id.as_deref(),
+                adk_session_id: config.caller.adk.session_id.as_deref(),
             });
 
             if let Some(obj) = result.as_object_mut() {
@@ -192,6 +195,9 @@ async fn apply_plan(
                 dry_run: false,
                 result: "FAILED",
                 error: &e.to_string(),
+                login_customer_id: config.ads.login_customer_id.as_deref(),
+                adk_user_id: config.caller.adk.user_id.as_deref(),
+                adk_session_id: config.caller.adk.session_id.as_deref(),
             });
             // Keep the plan in the store so the user can retry.
             Err(e)

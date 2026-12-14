@@ -70,6 +70,7 @@ fn test_config() -> Config {
         http_port: 8080,
         allowed_hosts: None,
         api_key: None,
+        caller: Default::default(),
     }
 }
 

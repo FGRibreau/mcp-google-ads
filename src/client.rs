@@ -271,6 +271,21 @@ impl GoogleAdsClient {
         id.replace('-', "")
     }
 
+    /// The customer ID a call is scoped to, normalized. Empty or blank (a tool
+    /// called without `customer_id` while `GOOGLE_ADS_CUSTOMER_ID` is not
+    /// configured) is a validation error naming the missing parameter, before
+    /// any call to `customers//…` that Google would reject without saying why.
+    fn required_customer_id(id: &str) -> Result<String> {
+        let normalized = Self::normalize_customer_id(id.trim());
+        if normalized.is_empty() {
+            return Err(McpGoogleAdsError::Validation(
+                "customer_id is required: pass the Google Ads account ID (e.g. 123-456-7890)"
+                    .to_string(),
+            ));
+        }
+        Ok(normalized)
+    }
+
     /// Build common headers for Google Ads API requests, without the
     /// `login-customer-id` header.
     ///
@@ -363,7 +378,7 @@ impl GoogleAdsClient {
     /// Execute a GAQL query via the Google Ads search endpoint.
     /// Handles pagination automatically.
     pub async fn search(&self, customer_id: &str, query: &str) -> Result<Vec<serde_json::Value>> {
-        let normalized_id = Self::normalize_customer_id(customer_id);
+        let normalized_id = Self::required_customer_id(customer_id)?;
         let url = format!(
             "{}/customers/{}/googleAds:search",
             self.base_url, normalized_id
@@ -455,7 +470,7 @@ impl GoogleAdsClient {
         seed_keywords: Vec<String>,
         page_size: Option<u32>,
     ) -> Result<Vec<serde_json::Value>> {
-        let normalized_id = Self::normalize_customer_id(customer_id);
+        let normalized_id = Self::required_customer_id(customer_id)?;
         let url = format!(
             "{}/customers/{}:generateKeywordIdeas",
             self.base_url, normalized_id
@@ -558,7 +573,7 @@ impl GoogleAdsClient {
     ) -> Result<MutateResponse> {
         Self::validate_mutate_operations(&operations).map_err(McpGoogleAdsError::Validation)?;
 
-        let normalized_id = Self::normalize_customer_id(customer_id);
+        let normalized_id = Self::required_customer_id(customer_id)?;
         let url = format!(
             "{}/customers/{}/googleAds:mutate",
             self.base_url, normalized_id
@@ -612,7 +627,7 @@ impl GoogleAdsClient {
             validate_apply_parameters(parameters)?;
         }
 
-        let normalized_id = Self::normalize_customer_id(customer_id);
+        let normalized_id = Self::required_customer_id(customer_id)?;
         let url = format!(
             "{}/customers/{}/recommendations:apply",
             self.base_url, normalized_id
@@ -667,7 +682,7 @@ impl GoogleAdsClient {
         customer_id: &str,
         resource_names: Vec<String>,
     ) -> Result<DismissRecommendationResponse> {
-        let normalized_id = Self::normalize_customer_id(customer_id);
+        let normalized_id = Self::required_customer_id(customer_id)?;
         let url = format!(
             "{}/customers/{}/recommendations:dismiss",
             self.base_url, normalized_id
@@ -748,6 +763,21 @@ fn parse_google_ads_error(status: reqwest::StatusCode, body: &str) -> McpGoogleA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_required_customer_id() {
+        assert_eq!(
+            GoogleAdsClient::required_customer_id("123-456-7890").unwrap(),
+            "1234567890"
+        );
+        for id in ["", "  "] {
+            let err = GoogleAdsClient::required_customer_id(id).unwrap_err();
+            assert!(
+                err.to_string().contains("customer_id is required"),
+                "{id:?}"
+            );
+        }
+    }
 
     #[test]
     fn test_normalize_customer_id() {

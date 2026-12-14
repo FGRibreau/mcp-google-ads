@@ -1,14 +1,15 @@
 //! Request guards for the `Http` transport: the `X-API-Key` authentication
 //! of the MCP server itself, and the Google Ads identity a caller may supply
 //! for its own requests (`X-Google-Ads-Access-Token`,
-//! `X-Google-Ads-Login-Customer-Id`).
+//! `X-Google-Ads-Login-Customer-Id`) and the ADK user and session behind it
+//! (`X-Adk-User-Id`, `X-Adk-Session-Id`).
 
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use crate::config::{AccessToken, GoogleAdsAuthOverride};
+use crate::config::{AccessToken, AdkContext, GoogleAdsAuthOverride};
 
 /// Rejects any request that doesn't present the configured `X-API-Key`
 /// header. When `expected` is `None` (no `GOOGLE_ADS_MCP_API_KEY` set), every
@@ -51,6 +52,36 @@ pub const ACCESS_TOKEN_HEADER: &str = "x-google-ads-access-token";
 /// Header carrying the manager (MCC) account the caller's token goes through.
 /// Only valid together with [`ACCESS_TOKEN_HEADER`].
 pub const LOGIN_CUSTOMER_ID_HEADER: &str = "x-google-ads-login-customer-id";
+
+/// Header carrying the ID of the ADK user behind the request (`adk_user_id`).
+pub const ADK_USER_ID_HEADER: &str = "x-adk-user-id";
+
+/// Header carrying the ID of the ADK session behind the request
+/// (`adk_session_id`).
+pub const ADK_SESSION_ID_HEADER: &str = "x-adk-session-id";
+
+/// Longest ADK ID accepted: they go to the audit log as is.
+const MAX_ADK_ID_LEN: usize = 256;
+
+/// Read the ADK user and session IDs a request supplies in its headers. Both
+/// are optional here: write tools are the ones that require them. A header
+/// that is present but empty, repeated, not visible ASCII or too long is an
+/// error.
+pub fn parse_adk_context(headers: &HeaderMap) -> std::result::Result<AdkContext, String> {
+    let id = |name: &str| -> std::result::Result<Option<String>, String> {
+        let value = single_header(headers, name)?;
+        match value {
+            Some(v) if v.len() > MAX_ADK_ID_LEN => Err(format!(
+                "{name} must be at most {MAX_ADK_ID_LEN} characters"
+            )),
+            other => Ok(other),
+        }
+    };
+    Ok(AdkContext {
+        user_id: id(ADK_USER_ID_HEADER)?,
+        session_id: id(ADK_SESSION_ID_HEADER)?,
+    })
+}
 
 /// Read the Google Ads identity a request supplies in its headers.
 ///
@@ -126,16 +157,21 @@ fn normalize_login_customer_id(id: &str) -> std::result::Result<String, String> 
 }
 
 /// Reads the Google Ads identity of the request (see
-/// [`parse_google_ads_auth`]) and hands it to the MCP service as a request
-/// extension, where `GoogleAdsMcp::call_tool` picks it up. An invalid
-/// combination of headers is answered with a 400 before reaching the service.
+/// [`parse_google_ads_auth`]) and its ADK user and session (see
+/// [`parse_adk_context`]), and hands them to the MCP service as request
+/// extensions, where `GoogleAdsMcp::call_tool` picks them up. An invalid
+/// header is answered with a 400 before reaching the service.
 pub async fn extract_google_ads_auth(mut req: Request, next: Next) -> Response {
-    match parse_google_ads_auth(req.headers()) {
-        Ok(Some(auth)) => {
-            req.extensions_mut().insert(auth);
+    let parsed = parse_google_ads_auth(req.headers())
+        .and_then(|auth| parse_adk_context(req.headers()).map(|adk| (auth, adk)));
+    match parsed {
+        Ok((auth, adk)) => {
+            if let Some(auth) = auth {
+                req.extensions_mut().insert(auth);
+            }
+            req.extensions_mut().insert(adk);
             next.run(req).await
         }
-        Ok(None) => next.run(req).await,
         Err(message) => (StatusCode::BAD_REQUEST, message).into_response(),
     }
 }
@@ -211,6 +247,33 @@ mod tests {
             (ACCESS_TOKEN_HEADER, "b"),
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn adk_ids_are_optional_and_read_when_present() {
+        assert_eq!(parse_adk_context(&headers(&[])), Ok(AdkContext::default()));
+        assert_eq!(
+            parse_adk_context(&headers(&[
+                (ADK_USER_ID_HEADER, "user-1"),
+                (ADK_SESSION_ID_HEADER, " session-1 "),
+            ])),
+            Ok(AdkContext {
+                user_id: Some("user-1".to_string()),
+                session_id: Some("session-1".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_adk_ids_are_errors() {
+        let too_long = "a".repeat(MAX_ADK_ID_LEN + 1);
+        for pairs in [
+            vec![(ADK_USER_ID_HEADER, "")],
+            vec![(ADK_SESSION_ID_HEADER, too_long.as_str())],
+            vec![(ADK_USER_ID_HEADER, "a"), (ADK_USER_ID_HEADER, "b")],
+        ] {
+            assert!(parse_adk_context(&headers(&pairs)).is_err(), "{pairs:?}");
+        }
     }
 
     #[test]

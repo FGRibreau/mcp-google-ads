@@ -144,7 +144,7 @@ All configuration is via environment variables. No config files.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | *required* | Google Ads API developer token |
-| `GOOGLE_ADS_CUSTOMER_ID` | *required* | Target account ID (e.g. `123-456-7890`) |
+| `GOOGLE_ADS_CUSTOMER_ID` | | Default account ID (e.g. `123-456-7890`) for tools called without `customer_id`. Unset, every tool needs an explicit `customer_id` |
 | `GOOGLE_ADS_CREDENTIALS_PATH` | `~/.mcp-google-ads/credentials.json` | OAuth2 credentials JSON |
 | `GOOGLE_ADS_TOKEN_PATH` | `~/.mcp-google-ads/token.json` | Refresh token JSON |
 | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | | MCC manager account ID (optional) |
@@ -212,7 +212,12 @@ curl -H "X-API-Key: $GOOGLE_ADS_MCP_API_KEY" \
      http://localhost:8080/mcp ...
 ```
 
-The server answers `400` without calling Google when `X-Google-Ads-Login-Customer-Id` comes without `X-Google-Ads-Access-Token`, or when either header is empty, repeated or malformed: a blank token is never taken as "use the server's credentials". The developer token stays the server's (`GOOGLE_ADS_DEVELOPER_TOKEN`); `X-API-Key` still authenticates the caller to the server itself. The token is used as is and not refreshed: the caller sends a valid one. These headers have no equivalent on stdio.
+| `X-Adk-User-Id` | ID of the ADK user behind the request (at most 256 characters). Recorded in the audit log. |
+| `X-Adk-Session-Id` | ID of the ADK session behind the request (at most 256 characters). Recorded in the audit log. |
+
+**Write tools require the caller's identity.** Over HTTP, every write tool (drafts and `confirm_and_apply` alike) needs `X-Google-Ads-Access-Token`, `X-Adk-User-Id` and `X-Adk-Session-Id`. Without them it answers an error with `error_code: "CALLER_IDENTITY_REQUIRED"` and the `missing_headers`, before any call to Google: a write never runs under the server's own credentials. Read tools still run under the server's identity when no token is sent. A plan runs under the identity of the request that calls `confirm_and_apply`, not of the one that drafted it, and the audit log records that request's `adk_user_id`, `adk_session_id` and `login_customer_id` (never the token).
+
+The server answers `400` without calling Google when `X-Google-Ads-Login-Customer-Id` comes without `X-Google-Ads-Access-Token`, or when any of these headers is empty, repeated or malformed: a blank token is never taken as "use the server's credentials". The developer token stays the server's (`GOOGLE_ADS_DEVELOPER_TOKEN`); `X-API-Key` still authenticates the caller to the server itself. The token is used as is and not refreshed: the caller sends a valid one. These headers have no equivalent on stdio.
 
 #### Credential and access errors
 

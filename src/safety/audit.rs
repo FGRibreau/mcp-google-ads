@@ -28,6 +28,13 @@ pub struct MutationLogEntry<'a> {
     pub dry_run: bool,
     pub result: &'a str,
     pub error: &'a str,
+    /// Manager account the call went through (`login-customer-id`), if any.
+    pub login_customer_id: Option<&'a str>,
+    /// ADK user and session behind the call (`X-Adk-User-Id`,
+    /// `X-Adk-Session-Id`), if the request carried them. The access token is
+    /// never logged.
+    pub adk_user_id: Option<&'a str>,
+    pub adk_session_id: Option<&'a str>,
 }
 
 /// Append a mutation record to the audit log file
@@ -47,6 +54,9 @@ pub fn log_mutation(entry: &MutationLogEntry) -> Result<()> {
         "dry_run": entry.dry_run,
         "result": entry.result,
         "error": entry.error,
+        "login_customer_id": entry.login_customer_id,
+        "adk_user_id": entry.adk_user_id,
+        "adk_session_id": entry.adk_session_id,
     });
 
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -81,6 +91,9 @@ mod tests {
             dry_run: false,
             result: "SUCCESS",
             error: "",
+            login_customer_id: None,
+            adk_user_id: None,
+            adk_session_id: None,
         };
 
         let result = log_mutation(&entry);
@@ -106,6 +119,9 @@ mod tests {
             dry_run: false,
             result: "SUCCESS",
             error: "",
+            login_customer_id: None,
+            adk_user_id: None,
+            adk_session_id: None,
         };
         log_mutation(&entry1).ok();
 
@@ -119,6 +135,9 @@ mod tests {
             dry_run: false,
             result: "SUCCESS",
             error: "",
+            login_customer_id: None,
+            adk_user_id: None,
+            adk_session_id: None,
         };
         log_mutation(&entry2).ok();
 
@@ -145,6 +164,9 @@ mod tests {
             dry_run: false,
             result: "SUCCESS",
             error: "",
+            login_customer_id: None,
+            adk_user_id: None,
+            adk_session_id: None,
         };
         log_mutation(&entry).ok();
 
